@@ -1,0 +1,275 @@
+import os
+import secrets
+import sqlite3
+import stat
+from functools import wraps
+from pathlib import Path
+
+from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
+
+BASE = Path(__file__).resolve().parent
+DB_PATH = Path(os.environ.get("AVIARIO_DB", BASE / "data" / "aviario.sqlite3"))
+
+def load_secret_key():
+    configured=os.environ.get("AVIARIO_SECRET")
+    if configured:
+        return configured
+    key_path=DB_PATH.parent / ".secret_key"
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        return key_path.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        key=secrets.token_urlsafe(64)
+        try:
+            with key_path.open("x", encoding="ascii") as secret_file:
+                secret_file.write(key)
+            key_path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+            return key
+        except FileExistsError:
+            return key_path.read_text(encoding="ascii").strip()
+
+app = Flask(__name__)
+app.config.update(SECRET_KEY=load_secret_key(), SESSION_COOKIE_HTTPONLY=True,
+                  SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=os.environ.get("AVIARIO_HTTPS", "0") == "1")
+
+SCHEMA = """
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, last_name TEXT NOT NULL,
+ username TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE, phone TEXT, password_hash TEXT NOT NULL,
+ role TEXT NOT NULL CHECK(role IN ('superadmin','usuario')), active INTEGER NOT NULL DEFAULT 1,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, last_login TEXT);
+CREATE TABLE IF NOT EXISTS user_permissions(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ permission TEXT NOT NULL, PRIMARY KEY(user_id,permission));
+CREATE TABLE IF NOT EXISTS birds(id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, species TEXT NOT NULL,
+ photo TEXT, gallery TEXT, sex TEXT, age TEXT, birth_date TEXT, description TEXT, characteristics TEXT, care TEXT,
+ price REAL NOT NULL DEFAULT 0, availability TEXT NOT NULL DEFAULT 'Disponible', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, phone TEXT, notes TEXT,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY, client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+ bird_id INTEGER REFERENCES birds(id) ON DELETE SET NULL, details TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Pendiente',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS sales(id INTEGER PRIMARY KEY, client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+ bird_id INTEGER REFERENCES birds(id) ON DELETE SET NULL, amount REAL NOT NULL, status TEXT NOT NULL DEFAULT 'Confirmada',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS activity_log(id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+ action TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+"""
+PERMISSIONS = {"birds_view", "birds_edit", "clients_manage", "requests_manage", "sales_manage", "reports_view"}
+
+def db():
+    if "db" not in g:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        g.db = sqlite3.connect(DB_PATH)
+        g.db.row_factory = sqlite3.Row
+        g.db.execute("PRAGMA foreign_keys=ON")
+    return g.db
+
+@app.teardown_appcontext
+def close_db(_error=None):
+    conn = g.pop("db", None)
+    if conn is not None: conn.close()
+
+def init_db():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.executescript(SCHEMA)
+    # Migración aditiva: conserva filas y datos si ya existía un esquema previo.
+    bird_columns={row[1] for row in conn.execute("PRAGMA table_info(birds)")}
+    if "gallery" not in bird_columns:
+        conn.execute("ALTER TABLE birds ADD COLUMN gallery TEXT")
+    conn.commit()
+    conn.close()
+
+@app.cli.command("init-db")
+def init_db_command():
+    init_db(); print(f"Base lista: {DB_PATH}")
+
+@app.cli.command("create-superadmin")
+def create_superadmin():
+    """Crea el primer superadministrador solo desde la consola del servidor."""
+    import getpass
+    init_db()
+    conn = sqlite3.connect(DB_PATH)
+    if conn.execute("SELECT 1 FROM users WHERE role='superadmin' LIMIT 1").fetchone():
+        print("Ya existe un superadministrador."); conn.close(); return
+    first = input("Nombres: ").strip(); last = input("Apellidos: ").strip()
+    username = input("Usuario: ").strip(); email = input("Correo: ").strip().lower()
+    password = getpass.getpass("Contraseña (mínimo 12 caracteres): ")
+    if len(password) < 12: raise SystemExit("La contraseña debe tener al menos 12 caracteres.")
+    conn.execute("INSERT INTO users(first_name,last_name,username,email,password_hash,role) VALUES(?,?,?,?,?,'superadmin')",
+                 (first,last,username,email,generate_password_hash(password)))
+    conn.commit(); conn.close(); print("Superadministrador creado.")
+
+@app.before_request
+def csrf_check():
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        token = session.get("csrf_token")
+        if not token or not secrets.compare_digest(token, request.form.get("csrf_token", "")):
+            abort(400, "Formulario vencido. Recarga la página.")
+
+@app.context_processor
+def common():
+    if "csrf_token" not in session: session["csrf_token"] = secrets.token_urlsafe(32)
+    def permissions_for(user_id):
+        return {row[0] for row in db().execute("SELECT permission FROM user_permissions WHERE user_id=?", (user_id,)).fetchall()}
+    return {"csrf_token": session["csrf_token"], "current_user": g.get("user"), "permissions_for": permissions_for}
+
+@app.before_request
+def load_user():
+    uid = session.get("user_id")
+    g.user = db().execute("SELECT * FROM users WHERE id=? AND active=1", (uid,)).fetchone() if uid else None
+    if uid and not g.user: session.clear()
+
+def login_required(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        if not g.user: return redirect(url_for("login", next=request.path))
+        return fn(*args, **kwargs)
+    return wrapped
+
+def permission_required(permission):
+    def decorate(fn):
+        @wraps(fn)
+        @login_required
+        def wrapped(*args, **kwargs):
+            if g.user["role"] != "superadmin" and not db().execute("SELECT 1 FROM user_permissions WHERE user_id=? AND permission=?", (g.user["id"], permission)).fetchone():
+                abort(403)
+            return fn(*args, **kwargs)
+        return wrapped
+    return decorate
+
+def log(action):
+    db().execute("INSERT INTO activity_log(user_id,action) VALUES(?,?)", (g.user["id"] if g.user else None, action)); db().commit()
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        u = db().execute("SELECT * FROM users WHERE username=? OR email=?", (request.form.get("username","").strip(), request.form.get("username","").strip().lower())).fetchone()
+        if u and u["active"] and check_password_hash(u["password_hash"], request.form.get("password","")):
+            session.clear(); session["user_id"] = u["id"]; session["csrf_token"] = secrets.token_urlsafe(32)
+            db().execute("UPDATE users SET last_login=CURRENT_TIMESTAMP WHERE id=?", (u["id"],)); db().commit()
+            g.user=u; log("Inicio de sesión")
+            target=request.args.get("next", "")
+            return redirect(target if target.startswith("/") and not target.startswith("//") else url_for("dashboard"))
+        flash("Usuario o contraseña incorrectos.", "error")
+    return render_template("login.html")
+
+@app.post("/logout")
+@login_required
+def logout(): session.clear(); return redirect(url_for("login"))
+
+@app.route("/")
+@login_required
+def dashboard():
+    conn=db()
+    allowed=PERMISSIONS if g.user["role"]=="superadmin" else {r[0] for r in conn.execute("SELECT permission FROM user_permissions WHERE user_id=?",(g.user['id'],)).fetchall()}
+    stats={}
+    if "birds_view" in allowed: stats["birds"]=conn.execute("SELECT COUNT(*) FROM birds").fetchone()[0]
+    if "clients_manage" in allowed: stats["clients"]=conn.execute("SELECT COUNT(*) FROM clients").fetchone()[0]
+    if "requests_manage" in allowed: stats["requests"]=conn.execute("SELECT COUNT(*) FROM requests WHERE status='Pendiente'").fetchone()[0]
+    if "sales_manage" in allowed: stats["sales"]=conn.execute("SELECT COALESCE(SUM(amount),0) FROM sales WHERE status='Confirmada'").fetchone()[0]
+    return render_template("dashboard.html", stats=stats, allowed=allowed)
+
+@app.route("/aves", methods=["GET","POST"])
+@permission_required("birds_view")
+def birds():
+    if request.method=="POST":
+        if g.user["role"]!="superadmin" and not db().execute("SELECT 1 FROM user_permissions WHERE user_id=? AND permission='birds_edit'",(g.user['id'],)).fetchone(): abort(403)
+        f=request.form
+        db().execute("INSERT INTO birds(code,name,species,photo,gallery,sex,age,birth_date,description,characteristics,care,price,availability) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          (f["code"].strip(),f["name"].strip(),f["species"].strip(),f.get("photo"),f.get("gallery"),f.get("sex"),f.get("age"),f.get("birth_date") or None,f.get("description"),f.get("characteristics"),f.get("care"),float(f.get("price") or 0),f.get("availability","Disponible")))
+        db().commit(); log("Registro de ave"); flash("Ave registrada.","success"); return redirect(url_for("birds"))
+    return render_template("birds.html", birds=db().execute("SELECT * FROM birds ORDER BY id DESC").fetchall(), can_edit=g.user["role"]=="superadmin" or bool(db().execute("SELECT 1 FROM user_permissions WHERE user_id=? AND permission='birds_edit'",(g.user['id'],)).fetchone()))
+
+@app.post("/aves/<int:bird_id>/editar")
+@permission_required("birds_edit")
+def edit_bird(bird_id):
+    f=request.form
+    cur=db().execute("UPDATE birds SET name=?,species=?,photo=?,gallery=?,sex=?,age=?,birth_date=?,description=?,characteristics=?,care=?,price=?,availability=? WHERE id=?",
+      (f["name"].strip(),f["species"].strip(),f.get("photo"),f.get("gallery"),f.get("sex"),f.get("age"),f.get("birth_date") or None,f.get("description"),f.get("characteristics"),f.get("care"),float(f.get("price") or 0),f.get("availability","Disponible"),bird_id))
+    if cur.rowcount==0: abort(404)
+    db().commit(); log("Edición de ficha de ave"); return redirect(url_for("birds"))
+
+@app.route("/clientes", methods=["GET","POST"])
+@permission_required("clients_manage")
+def clients():
+    if request.method=="POST":
+        f=request.form; db().execute("INSERT INTO clients(name,email,phone,notes) VALUES(?,?,?,?)",(f["name"].strip(),f.get("email"),f.get("phone"),f.get("notes"))); db().commit(); log("Registro de cliente"); return redirect(url_for("clients"))
+    return render_template("simple_list.html", title="Clientes", rows=db().execute("SELECT * FROM clients ORDER BY id DESC").fetchall(), fields=("name","email","phone"), form_fields=(("name","Nombre","text"),("email","Correo","email"),("phone","Teléfono","tel"),("notes","Notas","text")))
+
+@app.route("/solicitudes", methods=["GET","POST"])
+@permission_required("requests_manage")
+def requests_page():
+    conn=db()
+    if request.method=="POST":
+        conn.execute("INSERT INTO requests(client_id,bird_id,details) VALUES(?,?,?)",(request.form.get("client_id") or None,request.form.get("bird_id") or None,request.form["details"].strip())); conn.commit(); log("Registro de solicitud"); return redirect(url_for("requests_page"))
+    rows=conn.execute("SELECT r.*,c.name client,b.name bird FROM requests r LEFT JOIN clients c ON c.id=r.client_id LEFT JOIN birds b ON b.id=r.bird_id ORDER BY r.id DESC").fetchall()
+    return render_template("requests.html",rows=rows,clients=conn.execute("SELECT * FROM clients").fetchall(),birds=conn.execute("SELECT * FROM birds").fetchall())
+
+@app.route("/ventas", methods=["GET","POST"])
+@permission_required("sales_manage")
+def sales():
+    conn=db()
+    if request.method=="POST":
+        bid=int(request.form["bird_id"]); bird=conn.execute("SELECT * FROM birds WHERE id=? AND availability='Disponible'",(bid,)).fetchone()
+        if not bird: abort(400,"El ave ya no está disponible.")
+        conn.execute("INSERT INTO sales(client_id,bird_id,amount) VALUES(?,?,?)",(request.form.get("client_id") or None,bid,float(bird["price"]))); conn.execute("UPDATE birds SET availability='Vendida' WHERE id=?",(bid,)); conn.commit(); log("Registro de venta"); return redirect(url_for("sales"))
+    return render_template("sales.html",rows=conn.execute("SELECT s.*,c.name client,b.name bird FROM sales s LEFT JOIN clients c ON c.id=s.client_id LEFT JOIN birds b ON b.id=s.bird_id ORDER BY s.id DESC").fetchall(), clients=conn.execute("SELECT * FROM clients").fetchall(), birds=conn.execute("SELECT * FROM birds WHERE availability='Disponible'").fetchall())
+
+@app.route("/usuarios", methods=["GET","POST"])
+@permission_required("users_manage")
+def users():
+    conn=db()
+    if request.method=="POST":
+        f=request.form; role=f.get("role","usuario")
+        if role not in {"usuario","superadmin"}: abort(400)
+        if role=="superadmin" and g.user["role"]!="superadmin": abort(403)
+        if len(f.get("password",""))<12: flash("Usa una contraseña de al menos 12 caracteres.","error"); return redirect(url_for("users"))
+        cur=conn.execute("INSERT INTO users(first_name,last_name,username,email,phone,password_hash,role) VALUES(?,?,?,?,?,?,?)",(f["first_name"].strip(),f["last_name"].strip(),f["username"].strip(),f["email"].strip().lower(),f.get("phone"),generate_password_hash(f["password"]),role))
+        for p in request.form.getlist("permissions"):
+            if p in PERMISSIONS: conn.execute("INSERT OR IGNORE INTO user_permissions(user_id,permission) VALUES(?,?)",(cur.lastrowid,p))
+        conn.commit(); log("Creación de usuario"); return redirect(url_for("users"))
+    return render_template("users.html",users=conn.execute("SELECT * FROM users ORDER BY id").fetchall(),permissions=sorted(PERMISSIONS))
+
+@app.post("/usuarios/<int:user_id>/estado")
+@permission_required("users_manage")
+def user_state(user_id):
+    if user_id==g.user["id"]: abort(400,"No puedes desactivar tu propia cuenta.")
+    conn=db(); u=conn.execute("SELECT * FROM users WHERE id=?",(user_id,)).fetchone()
+    if not u: abort(404)
+    conn.execute("UPDATE users SET active=? WHERE id=?",(0 if u["active"] else 1,user_id)); conn.commit(); log("Cambio de estado de usuario"); return redirect(url_for("users"))
+
+@app.route("/usuarios/<int:user_id>/editar", methods=["GET","POST"])
+@permission_required("users_manage")
+def edit_user(user_id):
+    conn=db(); target=conn.execute("SELECT * FROM users WHERE id=?",(user_id,)).fetchone()
+    if not target: abort(404)
+    if request.method=="POST":
+        role=request.form.get("role")
+        if role not in {"usuario","superadmin"}: abort(400)
+        if target["id"]==g.user["id"] and role!=g.user["role"]: abort(403,"No puedes cambiar tu propio rol.")
+        conn.execute("UPDATE users SET first_name=?,last_name=?,username=?,email=?,phone=?,role=? WHERE id=?",(request.form["first_name"].strip(),request.form["last_name"].strip(),request.form["username"].strip(),request.form["email"].strip().lower(),request.form.get("phone"),role,user_id))
+        conn.execute("DELETE FROM user_permissions WHERE user_id=?",(user_id,))
+        for p in request.form.getlist("permissions"):
+            if p in PERMISSIONS: conn.execute("INSERT OR IGNORE INTO user_permissions(user_id,permission) VALUES(?,?)",(user_id,p))
+        conn.commit(); log("Edición de usuario y permisos"); return redirect(url_for("users"))
+    selected={r[0] for r in conn.execute("SELECT permission FROM user_permissions WHERE user_id=?",(user_id,)).fetchall()}
+    return render_template("edit_user.html", target=target, permissions=sorted(PERMISSIONS), selected=selected)
+
+@app.post("/usuarios/<int:user_id>/restablecer")
+@permission_required("users_manage")
+def reset_user_password(user_id):
+    password=request.form.get("password","")
+    if len(password)<12: abort(400,"La nueva contraseña debe tener al menos 12 caracteres.")
+    cur=db().execute("UPDATE users SET password_hash=? WHERE id=?",(generate_password_hash(password),user_id))
+    if cur.rowcount==0: abort(404)
+    db().commit(); log("Restablecimiento de contraseña de usuario"); flash("Contraseña restablecida.","success"); return redirect(url_for("users"))
+
+@app.route("/reportes")
+@permission_required("reports_view")
+def reports():
+    return render_template("reports.html",sales=db().execute("SELECT * FROM sales ORDER BY id DESC").fetchall(),activity=db().execute("SELECT a.*,u.username FROM activity_log a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 100").fetchall())
+
+if __name__ == "__main__":
+    init_db(); app.run(debug=False)

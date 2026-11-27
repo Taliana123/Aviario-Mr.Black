@@ -1,0 +1,1 @@
+{"name":"aviario-mr-black-mobile","private":true,"scripts":{"cap:add":"cap add android","cap:sync":"cap sync android","cap:open":"cap open android"},"dependencies":{"@capacitor/core":"^7.4.3"},"devDependencies":{"@capacitor/android":"^7.4.3","@capacitor/cli":"^7.4.3"}}
