@@ -1,15 +1,20 @@
 import os
+import re
 import secrets
 import sqlite3
 import stat
 from functools import wraps
 from pathlib import Path
 
+from dotenv import load_dotenv
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 BASE = Path(__file__).resolve().parent
+load_dotenv(BASE / ".env")
 DB_PATH = Path(os.environ.get("AVIARIO_DB", BASE / "data" / "aviario.sqlite3"))
+DB_ENGINE = os.environ.get("AVIARIO_DB_ENGINE", "sqlite").strip().lower()
+MYSQL_SCHEMA_PATH = BASE / "database" / "mysql_schema.sql"
 
 def load_secret_key():
     configured=os.environ.get("AVIARIO_SECRET")
@@ -56,13 +61,129 @@ CREATE TABLE IF NOT EXISTS activity_log(id INTEGER PRIMARY KEY, user_id INTEGER 
  action TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 """
 PERMISSIONS = {"birds_view", "birds_edit", "clients_manage", "requests_manage", "sales_manage", "reports_view"}
+EMAIL_PATTERN = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}\Z")
+PASSWORD_PATTERN = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]{10,20}\Z")
+
+class MySQLRow(dict):
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return tuple(self.values())[key]
+        return super().__getitem__(key)
+
+class MySQLCursor:
+    def __init__(self, cursor):
+        self._cursor = cursor
+        self._rowcount = -1
+        self._lastrowid = None
+        self._closed = False
+
+    @property
+    def rowcount(self):
+        return self._rowcount
+
+    @property
+    def lastrowid(self):
+        return self._lastrowid
+
+    def execute(self, query, parameters=()):
+        query = query.replace("INSERT OR IGNORE INTO", "INSERT IGNORE INTO")
+        try:
+            self._cursor.execute(query.replace("?", "%s"), parameters)
+        except Exception:
+            self.close()
+            raise
+        self._rowcount = self._cursor.rowcount
+        self._lastrowid = self._cursor.lastrowid
+        if self._cursor.description is None:
+            self.close()
+        return self
+
+    def fetchone(self):
+        try:
+            row = self._cursor.fetchone()
+            return MySQLRow(row) if row is not None else None
+        finally:
+            self.close()
+
+    def fetchall(self):
+        try:
+            return [MySQLRow(row) for row in self._cursor.fetchall()]
+        finally:
+            self.close()
+
+    def close(self):
+        if not self._closed:
+            self._cursor.close()
+            self._closed = True
+
+class MySQLConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, query, parameters=()):
+        cursor = self._connection.cursor()
+        return MySQLCursor(cursor).execute(query, parameters)
+
+    def commit(self):
+        self._connection.commit()
+
+    def close(self):
+        self._connection.close()
+
+def connect_database():
+    if DB_ENGINE == "sqlite":
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(DB_PATH)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        return connection
+    if DB_ENGINE != "mysql":
+        raise RuntimeError("AVIARIO_DB_ENGINE debe ser 'sqlite' o 'mysql'.")
+
+    required = ("AVIARIO_MYSQL_HOST", "AVIARIO_MYSQL_DATABASE", "AVIARIO_MYSQL_USER", "AVIARIO_MYSQL_PASSWORD")
+    missing = [key for key in required if not os.environ.get(key)]
+    if missing:
+        raise RuntimeError("Faltan variables de conexión MySQL: " + ", ".join(missing))
+    try:
+        import pymysql
+        from pymysql.cursors import DictCursor
+    except ImportError as error:
+        raise RuntimeError("Falta PyMySQL. Instala las dependencias de requirements.txt.") from error
+
+    connection = pymysql.connect(
+        host=os.environ["AVIARIO_MYSQL_HOST"],
+        port=int(os.environ.get("AVIARIO_MYSQL_PORT", "3306")),
+        user=os.environ["AVIARIO_MYSQL_USER"],
+        password=os.environ["AVIARIO_MYSQL_PASSWORD"],
+        database=os.environ["AVIARIO_MYSQL_DATABASE"],
+        charset="utf8mb4",
+        cursorclass=DictCursor,
+        autocommit=False,
+        connect_timeout=10,
+    )
+    return MySQLConnection(connection)
+
+def mysql_schema_statements():
+    statements = []
+    for statement in MYSQL_SCHEMA_PATH.read_text(encoding="utf-8").split(";"):
+        statement = statement.strip()
+        if statement and not statement.upper().startswith(("CREATE DATABASE", "USE ")):
+            statements.append(statement)
+    return statements
+
+def valid_email(value):
+    email = (value or "").strip()
+    if len(email) > 254 or not EMAIL_PATTERN.fullmatch(email):
+        return False
+    local = email.rsplit("@", 1)[0]
+    return len(local) <= 64 and not local.startswith(".") and not local.endswith(".") and ".." not in local
+
+def valid_password(value):
+    return bool(PASSWORD_PATTERN.fullmatch(value or ""))
 
 def db():
     if "db" not in g:
-        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        g.db = sqlite3.connect(DB_PATH)
-        g.db.row_factory = sqlite3.Row
-        g.db.execute("PRAGMA foreign_keys=ON")
+        g.db = connect_database()
     return g.db
 
 @app.teardown_appcontext
@@ -71,32 +192,43 @@ def close_db(_error=None):
     if conn is not None: conn.close()
 
 def init_db():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.executescript(SCHEMA)
-    # Migración aditiva: conserva filas y datos si ya existía un esquema previo.
-    bird_columns={row[1] for row in conn.execute("PRAGMA table_info(birds)")}
-    if "gallery" not in bird_columns:
-        conn.execute("ALTER TABLE birds ADD COLUMN gallery TEXT")
-    conn.commit()
-    conn.close()
+    conn = connect_database()
+    try:
+        if DB_ENGINE == "mysql":
+            for statement in mysql_schema_statements():
+                conn.execute(statement)
+        else:
+            conn.executescript(SCHEMA)
+            # Migración aditiva: conserva filas y datos si ya existía un esquema previo.
+            bird_columns={row[1] for row in conn.execute("PRAGMA table_info(birds)")}
+            if "gallery" not in bird_columns:
+                conn.execute("ALTER TABLE birds ADD COLUMN gallery TEXT")
+        conn.commit()
+    finally:
+        conn.close()
 
 @app.cli.command("init-db")
 def init_db_command():
-    init_db(); print(f"Base lista: {DB_PATH}")
+    init_db()
+    print("Esquema MySQL listo." if DB_ENGINE == "mysql" else f"Base lista: {DB_PATH}")
 
 @app.cli.command("create-superadmin")
 def create_superadmin():
     """Crea el primer superadministrador solo desde la consola del servidor."""
     import getpass
     init_db()
-    conn = sqlite3.connect(DB_PATH)
+    conn = connect_database()
     if conn.execute("SELECT 1 FROM users WHERE role='superadmin' LIMIT 1").fetchone():
         print("Ya existe un superadministrador."); conn.close(); return
     first = input("Nombres: ").strip(); last = input("Apellidos: ").strip()
     username = input("Usuario: ").strip(); email = input("Correo: ").strip().lower()
-    password = getpass.getpass("Contraseña (mínimo 12 caracteres): ")
-    if len(password) < 12: raise SystemExit("La contraseña debe tener al menos 12 caracteres.")
+    if not valid_email(email):
+        conn.close()
+        raise SystemExit("Ingresa un correo electrónico válido.")
+    password = getpass.getpass("Contraseña (10 a 20 caracteres: letras y números, sin símbolos): ")
+    if not valid_password(password):
+        conn.close()
+        raise SystemExit("La contraseña debe tener entre 10 y 20 caracteres: letras y números, sin guiones ni símbolos.")
     conn.execute("INSERT INTO users(first_name,last_name,username,email,password_hash,role) VALUES(?,?,?,?,?,'superadmin')",
                  (first,last,username,email,generate_password_hash(password)))
     conn.commit(); conn.close(); print("Superadministrador creado.")
@@ -145,14 +277,21 @@ def log(action):
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        u = db().execute("SELECT * FROM users WHERE username=? OR email=?", (request.form.get("username","").strip(), request.form.get("username","").strip().lower())).fetchone()
-        if u and u["active"] and check_password_hash(u["password_hash"], request.form.get("password","")):
-            session.clear(); session["user_id"] = u["id"]; session["csrf_token"] = secrets.token_urlsafe(32)
-            db().execute("UPDATE users SET last_login=CURRENT_TIMESTAMP WHERE id=?", (u["id"],)); db().commit()
-            g.user=u; log("Inicio de sesión")
-            target=request.args.get("next", "")
-            return redirect(target if target.startswith("/") and not target.startswith("//") else url_for("dashboard"))
-        flash("Usuario o contraseña incorrectos.", "error")
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        if not valid_email(email):
+            flash("Ingresa un correo electrónico válido.", "error")
+        elif not valid_password(password):
+            flash("La contraseña debe tener entre 10 y 20 caracteres: letras y números, sin guiones ni símbolos.", "error")
+        else:
+            u = db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+            if u and u["active"] and check_password_hash(u["password_hash"], password):
+                session.clear(); session["user_id"] = u["id"]; session["csrf_token"] = secrets.token_urlsafe(32)
+                db().execute("UPDATE users SET last_login=CURRENT_TIMESTAMP WHERE id=?", (u["id"],)); db().commit()
+                g.user=u; log("Inicio de sesión")
+                target=request.args.get("next", "")
+                return redirect(target if target.startswith("/") and not target.startswith("//") else url_for("dashboard"))
+            flash("Correo o contraseña incorrectos.", "error")
     return render_template("login.html")
 
 @app.post("/logout")
@@ -225,8 +364,11 @@ def users():
         f=request.form; role=f.get("role","usuario")
         if role not in {"usuario","superadmin"}: abort(400)
         if role=="superadmin" and g.user["role"]!="superadmin": abort(403)
-        if len(f.get("password",""))<12: flash("Usa una contraseña de al menos 12 caracteres.","error"); return redirect(url_for("users"))
-        cur=conn.execute("INSERT INTO users(first_name,last_name,username,email,phone,password_hash,role) VALUES(?,?,?,?,?,?,?)",(f["first_name"].strip(),f["last_name"].strip(),f["username"].strip(),f["email"].strip().lower(),f.get("phone"),generate_password_hash(f["password"]),role))
+        email=f.get("email","").strip().lower()
+        password=f.get("password","")
+        if not valid_email(email): flash("Ingresa un correo electrónico válido.","error"); return redirect(url_for("users"))
+        if not valid_password(password): flash("La contraseña debe tener entre 10 y 20 caracteres: letras y números, sin guiones ni símbolos.","error"); return redirect(url_for("users"))
+        cur=conn.execute("INSERT INTO users(first_name,last_name,username,email,phone,password_hash,role) VALUES(?,?,?,?,?,?,?)",(f["first_name"].strip(),f["last_name"].strip(),f["username"].strip(),email,f.get("phone"),generate_password_hash(password),role))
         for p in request.form.getlist("permissions"):
             if p in PERMISSIONS: conn.execute("INSERT OR IGNORE INTO user_permissions(user_id,permission) VALUES(?,?)",(cur.lastrowid,p))
         conn.commit(); log("Creación de usuario"); return redirect(url_for("users"))
@@ -249,7 +391,9 @@ def edit_user(user_id):
         role=request.form.get("role")
         if role not in {"usuario","superadmin"}: abort(400)
         if target["id"]==g.user["id"] and role!=g.user["role"]: abort(403,"No puedes cambiar tu propio rol.")
-        conn.execute("UPDATE users SET first_name=?,last_name=?,username=?,email=?,phone=?,role=? WHERE id=?",(request.form["first_name"].strip(),request.form["last_name"].strip(),request.form["username"].strip(),request.form["email"].strip().lower(),request.form.get("phone"),role,user_id))
+        email=request.form.get("email","").strip().lower()
+        if not valid_email(email): flash("Ingresa un correo electrónico válido.","error"); return redirect(url_for("edit_user",user_id=user_id))
+        conn.execute("UPDATE users SET first_name=?,last_name=?,username=?,email=?,phone=?,role=? WHERE id=?",(request.form["first_name"].strip(),request.form["last_name"].strip(),request.form["username"].strip(),email,request.form.get("phone"),role,user_id))
         conn.execute("DELETE FROM user_permissions WHERE user_id=?",(user_id,))
         for p in request.form.getlist("permissions"):
             if p in PERMISSIONS: conn.execute("INSERT OR IGNORE INTO user_permissions(user_id,permission) VALUES(?,?)",(user_id,p))
@@ -261,7 +405,7 @@ def edit_user(user_id):
 @permission_required("users_manage")
 def reset_user_password(user_id):
     password=request.form.get("password","")
-    if len(password)<12: abort(400,"La nueva contraseña debe tener al menos 12 caracteres.")
+    if not valid_password(password): abort(400,"La contraseña debe tener entre 10 y 20 caracteres: letras y números, sin guiones ni símbolos.")
     cur=db().execute("UPDATE users SET password_hash=? WHERE id=?",(generate_password_hash(password),user_id))
     if cur.rowcount==0: abort(404)
     db().commit(); log("Restablecimiento de contraseña de usuario"); flash("Contraseña restablecida.","success"); return redirect(url_for("users"))

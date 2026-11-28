@@ -1,6 +1,6 @@
 # Aviario Mr. Black
 
-Aplicación independiente para gestionar inventario de aves, clientes, solicitudes, ventas, usuarios y actividad. Está separada del código de EDUTURNOS y usa una base SQLite propia en `data/aviario.sqlite3`.
+Aplicación independiente para gestionar inventario de aves, clientes, solicitudes, ventas, usuarios y actividad. Está separada del código de EDUTURNOS y usa una base SQLite propia en `data/aviario.sqlite3` de forma local; puede conectarse a MySQL en producción.
 
 ## Inicio local (Windows)
 
@@ -19,16 +19,33 @@ La interfaz web es adaptable a teléfono. `mobile-app` incluye la configuración
 
 ## Acceso y permisos
 
-Solo hay dos roles: `superadmin` y `usuario`. El Superadministrador administra las cuentas y permisos; cada usuario solo entra a módulos autorizados. Las rutas vuelven a validar los permisos en el servidor. Contraseñas con hash Werkzeug, formularios POST con token CSRF, cookies de sesión HTTPOnly y bitácora de acciones.
+Solo hay dos roles: `superadmin` y `usuario`. El Superadministrador administra las cuentas y permisos; cada usuario solo entra a módulos autorizados. Las rutas vuelven a validar los permisos en el servidor. El inicio de sesión usa el correo de la cuenta y valida contraseñas de 10 a 20 caracteres, con letras y números permitidos (sin guiones ni otros símbolos); se acepta cualquier dirección con formato de correo válido, pero debe pertenecer a una cuenta activa. Contraseñas con hash Werkzeug, formularios POST con token CSRF, cookies de sesión HTTPOnly y bitácora de acciones.
 
 La ficha de aves usa código, nombre, especie, foto principal, sexo, edad, fecha de nacimiento, descripción, características, cuidados, precio, disponibilidad y fecha de registro. Los campos de procedencia y nombre científico no están implementados.
 
 ## Base de datos
 
-La aplicación crea el esquema si falta. No apunta ni migra la base de EDUTURNOS. Para respaldar, detén el servicio y copia `data/aviario.sqlite3`.
+La aplicación crea el esquema en la base seleccionada si falta. Por defecto utiliza SQLite localmente. El SQL completo para crear la base y sus tablas está en `database/mysql_schema.sql`. Para MySQL, configura `AVIARIO_DB_ENGINE=mysql` y `AVIARIO_MYSQL_HOST`, `AVIARIO_MYSQL_PORT`, `AVIARIO_MYSQL_DATABASE`, `AVIARIO_MYSQL_USER` y `AVIARIO_MYSQL_PASSWORD` en `.env` local o en el entorno privado del servidor. La contraseña debe mantenerse fuera del repositorio. El cambio de backend no importa registros de SQLite: esa base queda intacta como respaldo y la base MySQL inicia vacía. No se conecta a la base de EDUTURNOS.
+
+### Usar con XAMPP en local
+
+Enciende **MySQL** desde el panel de XAMPP. La base `aviario_mr_black` puede crearse importando `database/mysql_schema.sql` en phpMyAdmin (`http://localhost/phpmyadmin`). Usa un usuario MySQL dedicado con permisos solo sobre esa base. Copia `.env.example` como `.env` y configura ahí:
+
+```dotenv
+AVIARIO_DB_ENGINE=mysql
+AVIARIO_MYSQL_HOST=127.0.0.1
+AVIARIO_MYSQL_PORT=3306
+AVIARIO_MYSQL_DATABASE=aviario_mr_black
+AVIARIO_MYSQL_USER=aviario_user
+AVIARIO_MYSQL_PASSWORD=tu-clave-local
+```
+
+Guarda `.env` sin compartirlo ni subirlo al repositorio; está excluido por `.gitignore`. Ejecuta `INICIAR.bat` para iniciar la aplicación con esa configuración. XAMPP solo es accesible en tu computador: un sitio alojado en Alwaysdata no puede conectarse al `127.0.0.1` de tu computador.
 
 ## Publicar en Alwaysdata
 
-Sube únicamente esta carpeta a `~/aviario-mr-black`. En Alwaysdata crea un sitio nuevo de tipo **Python WSGI**, con `wsgi.py` como aplicación y `~/aviario-mr-black` como directorio de trabajo; selecciona Python 3.11 o superior y el entorno virtual `~/aviario-mr-black/.venv`. Instala dependencias con `python -m pip install -r ~/aviario-mr-black/requirements.txt` dentro de ese entorno. Asigna una dirección propia al nuevo sitio en el panel y activa HTTPS. No reutilices la dirección ni la configuración del sitio de EDUTURNOS.
+Sube únicamente esta carpeta a `~/aviario-mr-black`. En Alwaysdata crea un sitio nuevo de tipo **Python WSGI**, con `wsgi.py` como aplicación y `~/aviario-mr-black` como directorio de trabajo; selecciona Python 3.11 o superior y el entorno virtual `~/aviario-mr-black/.venv`. Instala dependencias con `python -m pip install -r ~/aviario-mr-black/requirements.txt` dentro de ese entorno.
 
-El primer arranque crea el esquema SQLite y una clave de sesión aleatoria con permisos privados dentro de `data/`. Crea la cuenta inicial por SSH con `cd ~/aviario-mr-black && .venv/bin/python -m flask --app app create-superadmin`; este comando solo inserta esa primera cuenta y no requiere abrir un registro público.
+Si el panel de Alwaysdata permite bases de datos para la cuenta, crea una base **MySQL/MariaDB** y un usuario con permisos sobre ella. En la configuración del sitio establece `AVIARIO_DB_ENGINE=mysql`, `AVIARIO_MYSQL_HOST`, `AVIARIO_MYSQL_PORT` (normalmente `3306`), `AVIARIO_MYSQL_DATABASE`, `AVIARIO_MYSQL_USER` y `AVIARIO_MYSQL_PASSWORD` con los valores que muestra el panel. Mantén la contraseña solo como variable privada del sitio. Antes de reiniciar, ejecuta `cd ~/aviario-mr-black && .venv/bin/python -m pip install -r requirements.txt && .venv/bin/python -m flask --app app init-db`; esto crea el esquema vacío en MySQL. SQLite no se importa ni se modifica. Asigna una dirección propia al sitio y activa HTTPS; no reutilices la dirección ni la configuración de EDUTURNOS.
+
+El primer arranque crea el esquema de la base seleccionada y una clave de sesión aleatoria con permisos privados dentro de `data/`. Crea la cuenta inicial por SSH con `cd ~/aviario-mr-black && .venv/bin/python -m flask --app app create-superadmin`; este comando solo inserta esa primera cuenta y no requiere abrir un registro público.
