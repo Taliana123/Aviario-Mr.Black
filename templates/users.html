@@ -1,1 +1,73 @@
-{% extends 'base.html' %}{% block content %}<header class="page-head"><div><p class="eyebrow">ADMINISTRACIÓN</p><h1>Gestión de usuarios</h1><p>Solo el Superadministrador puede administrar cuentas y permisos.</p></div></header><section class="panel"><h2>Registrar usuario</h2><form class="grid-form" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">{% for n,l,t in [('first_name','Nombres','text'),('last_name','Apellidos','text'),('username','Nombre de usuario','text'),('email','Correo electrónico','email'),('phone','Teléfono (opcional)','tel'),('password','Contraseña (mínimo 12 caracteres)','password')] %}<label>{{ l }}<input name="{{ n }}" type="{{ t }}" {% if n!='phone' %}required{% endif %}></label>{% endfor %}<label>Rol<select name="role"><option value="usuario">Usuario</option><option value="superadmin">Superadministrador</option></select></label><fieldset><legend>Permisos operativos</legend>{% for p in permissions %}<label class="check"><input type="checkbox" name="permissions" value="{{ p }}">{{ p }}</label>{% endfor %}</fieldset><button class="primary">Crear cuenta</button></form></section><section class="panel table-wrap"><table><thead><tr><th>Usuario</th><th>Rol</th><th>Estado</th><th>Creado</th><th>Último acceso</th><th>Administración</th></tr></thead><tbody>{% for u in users %}<tr><td>{{ u.first_name }} {{ u.last_name }}<small>{{ u.username }} · {{ u.email }}</small></td><td>{{ u.role }}</td><td>{{ 'Activo' if u.active else 'Inactivo' }}</td><td>{{ u.created_at }}</td><td>{{ u.last_login or '—' }}</td><td><a href="{{ url_for('edit_user',user_id=u.id) }}">Editar</a><form method="post" action="{{ url_for('user_state',user_id=u.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="secondary">{{ 'Desactivar' if u.active else 'Activar' }}</button></form><form method="post" action="{{ url_for('reset_user_password',user_id=u.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input name="password" type="password" minlength="12" placeholder="Nueva contraseña" required><button class="secondary">Restablecer</button></form></td></tr>{% endfor %}</tbody></table></section>{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">ADMINISTRACIÓN</p>
+    <h1>Gestión de usuarios</h1>
+    <p>Solo el Superadministrador puede administrar cuentas y permisos.</p>
+  </div>
+</header>
+
+<section class="panel">
+  <h2>Registrar usuario</h2>
+  <form class="grid-form user-create-form" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% for name,label,type in [('first_name','Nombres','text'),('last_name','Apellidos','text'),('username','Nombre de usuario','text'),('email','Correo electrónico','email'),('phone','Teléfono (opcional)','tel')] %}
+    <label>{{ label }}
+      <input name="{{ name }}" type="{{ type }}" {% if name=='email' %}maxlength="254"{% endif %} {% if name!='phone' %}required{% endif %}>
+    </label>
+    {% endfor %}
+    <label>Contraseña (10 a 20 caracteres)
+      <input name="password" type="password" minlength="10" maxlength="20" pattern="[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]{10,20}" title="Usa de 10 a 20 caracteres: letras y números, sin guiones ni símbolos." required>
+      <small>Letras y números; sin guiones ni símbolos.</small>
+    </label>
+    <label>Rol
+      <select name="role">
+        <option value="usuario">Usuario</option>
+        <option value="superadmin">Superadministrador</option>
+      </select>
+    </label>
+    <fieldset>
+      <legend>Permisos operativos</legend>
+      {% for permission in permissions %}
+      <label class="check"><input type="checkbox" name="permissions" value="{{ permission }}">{{ permission }}</label>
+      {% endfor %}
+    </fieldset>
+    <button class="primary">Crear cuenta</button>
+  </form>
+</section>
+
+<section class="panel table-wrap">
+  <h2>Cuentas registradas</h2>
+  <table class="users-table">
+    <thead>
+      <tr><th>Usuario</th><th>Rol</th><th>Estado</th><th>Creado</th><th>Último acceso</th><th>Administración</th></tr>
+    </thead>
+    <tbody>
+      {% for user in users %}
+      <tr>
+        <td>{{ user.first_name }} {{ user.last_name }}<small>{{ user.username }} · {{ user.email }}</small></td>
+        <td>{{ 'Superadministrador' if user.role=='superadmin' else 'Usuario' }}</td>
+        <td><span class="state-pill {{ 'is-active' if user.active else 'is-inactive' }}">{{ 'Activo' if user.active else 'Inactivo' }}</span></td>
+        <td>{{ user.created_at }}</td>
+        <td>{{ user.last_login or '—' }}</td>
+        <td>
+          <div class="user-actions">
+            <a class="button-link" href="{{ url_for('edit_user',user_id=user.id) }}">Editar</a>
+            <form method="post" action="{{ url_for('user_state',user_id=user.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="secondary">{{ 'Desactivar' if user.active else 'Activar' }}</button>
+            </form>
+            <form class="reset-password" method="post" action="{{ url_for('reset_user_password',user_id=user.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input name="password" type="password" minlength="10" maxlength="20" pattern="[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]{10,20}" placeholder="Nueva contraseña (10–20 caracteres)" title="Usa de 10 a 20 caracteres: letras y números, sin guiones ni símbolos." required>
+              <button class="secondary">Restablecer</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

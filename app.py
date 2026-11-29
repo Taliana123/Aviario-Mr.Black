@@ -1,9 +1,11 @@
-import os
 import json
+import os
 import re
 import secrets
 import sqlite3
 import stat
+from datetime import date
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import wraps
 from pathlib import Path
 
@@ -93,6 +95,85 @@ def gallery_urls(value):
     except json.JSONDecodeError:
         pass
     return [item.strip() for item in value.split(",") if item.strip()]
+
+def parse_birth_date(value):
+    if not value:
+        return None
+    try:
+        birth_date = date.fromisoformat(str(value)[:10])
+    except ValueError as error:
+        raise ValueError("La fecha de nacimiento no es válida.") from error
+    if birth_date > date.today():
+        raise ValueError("La fecha de nacimiento no puede estar en el futuro.")
+    return birth_date
+
+def calculate_bird_age(birth_date, today=None):
+    parsed_birth_date = parse_birth_date(birth_date)
+    if parsed_birth_date is None:
+        return ""
+    today = today or date.today()
+    months = (today.year - parsed_birth_date.year) * 12 + today.month - parsed_birth_date.month
+    if today.day < parsed_birth_date.day:
+        months -= 1
+    if months <= 0:
+        return "Menos de 1 mes"
+    years, remaining_months = divmod(months, 12)
+    if years and remaining_months:
+        return f"{years} {'año' if years == 1 else 'años'} y {remaining_months} {'mes' if remaining_months == 1 else 'meses'}"
+    if years:
+        return f"{years} {'año' if years == 1 else 'años'}"
+    return f"{remaining_months} {'mes' if remaining_months == 1 else 'meses'}"
+
+def displayed_bird_age(birth_date, estimated_age):
+    if birth_date:
+        try:
+            return calculate_bird_age(birth_date)
+        except ValueError:
+            return "Fecha de nacimiento no válida"
+    return (estimated_age or "").strip() or "No indicada"
+
+def parse_cop_amount(value):
+    try:
+        amount = Decimal((value or "").strip())
+    except (InvalidOperation, AttributeError) as error:
+        raise ValueError("Ingresa el precio en pesos colombianos, sin separadores.") from error
+    if not amount.is_finite() or amount < 0 or amount != amount.to_integral_value():
+        raise ValueError("El precio debe ser un valor entero de pesos colombianos.")
+    return int(amount)
+
+def format_cop(value):
+    amount = Decimal(str(value or 0)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    return f"$ {amount:,.0f} COP".replace(",", ".")
+
+def next_bird_code(bird_id):
+    sequence = int(bird_id)
+    while db().execute("SELECT 1 FROM birds WHERE code=?", (f"Ave-{sequence:04d}",)).fetchone():
+        sequence += 1
+    return f"Ave-{sequence:04d}"
+
+def bird_form_values(form):
+    species = (form.get("species") or "").strip()
+    if not species:
+        raise ValueError("Selecciona o escribe la especie del ave.")
+    birth_date = parse_birth_date(form.get("birth_date"))
+    age = None if birth_date else (form.get("age") or "").strip() or None
+    return {
+        "species": species,
+        "sex": (form.get("sex") or "").strip() or None,
+        "age": age,
+        "birth_date": birth_date.isoformat() if birth_date else None,
+        "description": (form.get("description") or "").strip() or None,
+        "characteristics": (form.get("characteristics") or "").strip() or None,
+        "price": parse_cop_amount(form.get("price")),
+    }
+
+@app.template_filter("cop")
+def cop_filter(value):
+    return format_cop(value)
+
+@app.context_processor
+def bird_template_helpers():
+    return {"bird_age": displayed_bird_age, "today_iso": date.today().isoformat()}
 
 @app.errorhandler(RequestEntityTooLarge)
 def request_too_large(_error):
@@ -377,16 +458,23 @@ def birds():
         if g.user["role"]!="superadmin" and not db().execute("SELECT 1 FROM user_permissions WHERE user_id=? AND permission='birds_edit'",(g.user['id'],)).fetchone(): abort(403)
         f=request.form
         try:
+            values = bird_form_values(f)
             main_uploads = _image_uploads("photo_file", 1)
             gallery_uploads = _image_uploads("gallery_files", MAX_GALLERY_UPLOADS)
         except ValueError as error:
             flash(str(error), "error")
             return redirect(url_for("birds"))
-        photo = _save_validated_image(main_uploads[0]) if main_uploads else (f.get("photo") or None)
-        gallery = gallery_urls(f.get("gallery"))
+        photo = _save_validated_image(main_uploads[0]) if main_uploads else None
+        gallery = []
         gallery.extend(_save_validated_image(image) for image in gallery_uploads)
-        db().execute("INSERT INTO birds(code,name,species,photo,gallery,sex,age,birth_date,description,characteristics,care,price,availability) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-          (f["code"].strip(),f["name"].strip(),f["species"].strip(),photo,json.dumps(gallery, ensure_ascii=False),f.get("sex"),f.get("age"),f.get("birth_date") or None,f.get("description"),f.get("characteristics"),f.get("care"),float(f.get("price") or 0),f.get("availability","Disponible")))
+        cursor = db().execute(
+            "INSERT INTO birds(code,name,species,photo,gallery,sex,age,birth_date,description,characteristics,price) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (f"pending-{secrets.token_hex(16)}", values["species"], values["species"], photo,
+             json.dumps(gallery, ensure_ascii=False), values["sex"], values["age"], values["birth_date"],
+             values["description"], values["characteristics"], values["price"]),
+        )
+        db().execute("UPDATE birds SET code=? WHERE id=?", (next_bird_code(cursor.lastrowid), cursor.lastrowid))
         db().commit(); log("Registro de ave"); flash("Ave registrada.","success"); return redirect(url_for("birds"))
     return render_template("birds.html", birds=db().execute("SELECT * FROM birds ORDER BY id DESC").fetchall(), can_edit=g.user["role"]=="superadmin" or bool(db().execute("SELECT 1 FROM user_permissions WHERE user_id=? AND permission='birds_edit'",(g.user['id'],)).fetchone()), gallery_urls=gallery_urls)
 
@@ -404,16 +492,20 @@ def edit_bird(bird_id):
     bird = db().execute("SELECT photo,gallery FROM birds WHERE id=?", (bird_id,)).fetchone()
     if bird is None: abort(404)
     try:
+        values = bird_form_values(f)
         main_uploads = _image_uploads("photo_file", 1)
         gallery_uploads = _image_uploads("gallery_files", MAX_GALLERY_UPLOADS)
     except ValueError as error:
         flash(str(error), "error")
         return redirect(url_for("birds"))
-    photo = _save_validated_image(main_uploads[0]) if main_uploads else f.get("photo", bird["photo"])
-    gallery = gallery_urls(f.get("gallery", bird["gallery"]))
+    photo = _save_validated_image(main_uploads[0]) if main_uploads else bird["photo"]
+    gallery = gallery_urls(bird["gallery"])
     gallery.extend(_save_validated_image(image) for image in gallery_uploads)
-    db().execute("UPDATE birds SET name=?,species=?,photo=?,gallery=?,sex=?,age=?,birth_date=?,description=?,characteristics=?,care=?,price=?,availability=? WHERE id=?",
-      (f["name"].strip(),f["species"].strip(),photo,json.dumps(gallery, ensure_ascii=False),f.get("sex"),f.get("age"),f.get("birth_date") or None,f.get("description"),f.get("characteristics"),f.get("care"),float(f.get("price") or 0),f.get("availability","Disponible"),bird_id))
+    db().execute(
+        "UPDATE birds SET name=?,species=?,photo=?,gallery=?,sex=?,age=?,birth_date=?,description=?,characteristics=?,price=? WHERE id=?",
+        (values["species"], values["species"], photo, json.dumps(gallery, ensure_ascii=False), values["sex"],
+         values["age"], values["birth_date"], values["description"], values["characteristics"], values["price"], bird_id),
+    )
     db().commit(); log("Edición de ficha de ave"); return redirect(url_for("birds"))
 
 @app.route("/clientes", methods=["GET","POST"])
@@ -429,7 +521,7 @@ def requests_page():
     conn=db()
     if request.method=="POST":
         conn.execute("INSERT INTO requests(client_id,bird_id,details) VALUES(?,?,?)",(request.form.get("client_id") or None,request.form.get("bird_id") or None,request.form["details"].strip())); conn.commit(); log("Registro de solicitud"); return redirect(url_for("requests_page"))
-    rows=conn.execute("SELECT r.*,c.name client,b.name bird FROM requests r LEFT JOIN clients c ON c.id=r.client_id LEFT JOIN birds b ON b.id=r.bird_id ORDER BY r.id DESC").fetchall()
+    rows=conn.execute("SELECT r.*,c.name client,b.species bird FROM requests r LEFT JOIN clients c ON c.id=r.client_id LEFT JOIN birds b ON b.id=r.bird_id ORDER BY r.id DESC").fetchall()
     return render_template("requests.html",rows=rows,clients=conn.execute("SELECT * FROM clients").fetchall(),birds=conn.execute("SELECT * FROM birds").fetchall())
 
 @app.route("/ventas", methods=["GET","POST"])
@@ -440,7 +532,7 @@ def sales():
         bid=int(request.form["bird_id"]); bird=conn.execute("SELECT * FROM birds WHERE id=? AND availability='Disponible'",(bid,)).fetchone()
         if not bird: abort(400,"El ave ya no está disponible.")
         conn.execute("INSERT INTO sales(client_id,bird_id,amount) VALUES(?,?,?)",(request.form.get("client_id") or None,bid,float(bird["price"]))); conn.execute("UPDATE birds SET availability='Vendida' WHERE id=?",(bid,)); conn.commit(); log("Registro de venta"); return redirect(url_for("sales"))
-    return render_template("sales.html",rows=conn.execute("SELECT s.*,c.name client,b.name bird FROM sales s LEFT JOIN clients c ON c.id=s.client_id LEFT JOIN birds b ON b.id=s.bird_id ORDER BY s.id DESC").fetchall(), clients=conn.execute("SELECT * FROM clients").fetchall(), birds=conn.execute("SELECT * FROM birds WHERE availability='Disponible'").fetchall())
+    return render_template("sales.html",rows=conn.execute("SELECT s.*,c.name client,b.species bird FROM sales s LEFT JOIN clients c ON c.id=s.client_id LEFT JOIN birds b ON b.id=s.bird_id ORDER BY s.id DESC").fetchall(), clients=conn.execute("SELECT * FROM clients").fetchall(), birds=conn.execute("SELECT * FROM birds WHERE availability='Disponible'").fetchall())
 
 @app.route("/usuarios", methods=["GET","POST"])
 @permission_required("users_manage")

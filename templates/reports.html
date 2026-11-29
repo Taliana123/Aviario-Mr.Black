@@ -1,1 +1,30 @@
-{% extends 'base.html' %}{% block content %}<header class="page-head"><div><p class="eyebrow">CONTROL</p><h1>Reportes y actividad</h1></div></header><section class="panel table-wrap"><h2>Ventas registradas</h2><table><thead><tr><th>Id</th><th>Valor</th><th>Estado</th><th>Fecha</th></tr></thead><tbody>{% for s in sales %}<tr><td>{{ s.id }}</td><td>${{ '%.2f'|format(s.amount) }}</td><td>{{ s.status }}</td><td>{{ s.created_at }}</td></tr>{% else %}<tr><td colspan="4">Sin ventas.</td></tr>{% endfor %}</tbody></table></section><section class="panel table-wrap"><h2>Historial de acciones</h2><table><thead><tr><th>Usuario</th><th>Acción</th><th>Fecha</th></tr></thead><tbody>{% for a in activity %}<tr><td>{{ a.username or 'Cuenta eliminada' }}</td><td>{{ a.action }}</td><td>{{ a.created_at }}</td></tr>{% endfor %}</tbody></table></section>{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+<header class="page-head">
+  <div><p class="eyebrow">CONTROL</p><h1>Reportes y actividad</h1></div>
+</header>
+<section class="panel table-wrap">
+  <h2>Ventas registradas</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Valor (COP)</th><th>Estado</th><th>Fecha</th></tr></thead>
+    <tbody>
+      {% for sale in sales %}
+      <tr><td>{{ sale.id }}</td><td>{{ sale.amount|cop }}</td><td>{{ sale.status }}</td><td>{{ sale.created_at }}</td></tr>
+      {% else %}
+      <tr><td colspan="4">Sin ventas.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+<section class="panel table-wrap">
+  <h2>Historial de acciones</h2>
+  <table>
+    <thead><tr><th>Usuario</th><th>Acción</th><th>Fecha</th></tr></thead>
+    <tbody>
+      {% for entry in activity %}
+      <tr><td>{{ entry.username or 'Cuenta eliminada' }}</td><td>{{ entry.action }}</td><td>{{ entry.created_at }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

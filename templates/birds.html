@@ -1,45 +1,53 @@
 {% extends 'base.html' %}
 {% block content %}
-<style>
-  .bird .bird-gallery{display:flex;gap:8px;overflow-x:auto;margin:10px 0;padding:4px 0!important}
-  .bird .bird-gallery img{flex:0 0 64px;width:64px;height:64px;min-height:64px;border-radius:6px;object-fit:cover}
-</style>
 <header class="page-head">
   <div>
     <p class="eyebrow">INVENTARIO</p>
     <h1>Aves</h1>
-    <p>Ficha de ejemplares y disponibilidad.</p>
+    <p>Ejemplares y fotografías del aviario.</p>
   </div>
 </header>
 
 {% if can_edit %}
 <section class="panel">
   <h2>Registrar ejemplar</h2>
-  <form class="grid-form" method="post" enctype="multipart/form-data">
+  <p class="form-intro">El código se asigna automáticamente. Si ingresas fecha de nacimiento, la edad se calcula automáticamente.</p>
+  <form class="grid-form bird-form" method="post" enctype="multipart/form-data" data-bird-form>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {% for name,label,type in [('code','Código único','text'),('name','Nombre del ave','text'),('species','Especie','text'),('sex','Sexo (opcional)','text'),('age','Edad (opcional)','text'),('birth_date','Fecha de nacimiento','date'),('price','Precio','number'),('availability','Disponibilidad','text')] %}
-    <label>{{ label }}
-      <input name="{{ name }}" type="{{ type }}" {% if name in ['code','name','species'] %}required{% endif %} {% if name=='price' %}min="0" step="0.01"{% endif %}>
+    <label>Especie
+      <input name="species" type="text" maxlength="160" required>
     </label>
-    {% endfor %}
-    <label>Fotografía principal
-      <input name="photo_file" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
-      <small>JPG, PNG o WebP; máximo 8 MB. Puedes elegirla desde las fotos del dispositivo.</small>
+    <label>Sexo (opcional)
+      <input name="sex" type="text" maxlength="80">
     </label>
-    <label>O URL de fotografía principal
-      <input name="photo" type="url">
+    <label class="price-field">Precio (COP)
+      <input name="price" type="number" min="0" step="1" inputmode="numeric" required>
+      <small>Escribe solo la cantidad en pesos colombianos.</small>
     </label>
-    <label>Agregar fotos a la galería
-      <input name="gallery_files" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple>
+    <label>Fecha de nacimiento (opcional)
+      <input name="birth_date" type="date" max="{{ today_iso }}" data-birth-date>
+    </label>
+    <label data-estimated-age>Edad aproximada (si no hay fecha de nacimiento)
+      <input name="age" type="text" maxlength="80" placeholder="Ej.: 8 meses">
+    </label>
+    <p class="age-preview" data-age-preview hidden>Edad calculada: <output data-age-output></output></p>
+    <label class="upload-field">Fotografía principal (opcional)
+      <input name="photo_file" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" data-upload>
+      <small>JPG, PNG o WebP; máximo 8 MB.</small>
+      <small class="file-feedback" data-upload-feedback>Sin archivo seleccionado.</small>
+    </label>
+    <label class="upload-field">Galería de fotografías (opcional)
+      <input name="gallery_files" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple data-upload>
       <small>Hasta 6 fotos, máximo 8 MB cada una.</small>
+      <small class="file-feedback" data-upload-feedback>Sin archivos seleccionados.</small>
     </label>
-    <label>Galería existente (URLs separadas por coma)
-      <textarea name="gallery"></textarea>
+    <label>Descripción (opcional)
+      <textarea name="description" rows="3"></textarea>
     </label>
-    <label>Descripción<textarea name="description"></textarea></label>
-    <label>Características<textarea name="characteristics"></textarea></label>
-    <label>Cuidados<textarea name="care"></textarea></label>
-    <button class="primary">Guardar ave</button>
+    <label>Características (opcional)
+      <textarea name="characteristics" rows="3"></textarea>
+    </label>
+    <button class="primary">Guardar ejemplar</button>
   </form>
 </section>
 {% endif %}
@@ -48,51 +56,62 @@
   {% for b in birds %}
   <article class="bird panel">
     {% if b.photo %}
-    <img class="bird-cover" src="{{ b.photo }}" alt="Fotografía de {{ b.name }}">
+    <img class="bird-cover" src="{{ b.photo }}" alt="Fotografía de {{ b.species }}">
     {% else %}
-    <div class="bird-placeholder">🦜</div>
+    <div class="bird-placeholder" aria-hidden="true">Ave</div>
     {% endif %}
     <div class="bird-details">
-      <small>{{ b.code }} · {{ b.species }}</small>
-      <h2>{{ b.name }}</h2>
+      <small class="bird-code">{{ b.code }}</small>
+      <h2>{{ b.species }}</h2>
       <p>{{ b.description or 'Sin descripción.' }}</p>
-      <p>{{ b.sex or 'Sexo no indicado' }} · {{ b.age or 'Edad no indicada' }}</p>
-      <strong>${{ '%.2f'|format(b.price) }}</strong>
-      <span class="tag">{{ b.availability }}</span>
+      {% if b.characteristics %}<p><strong>Características:</strong> {{ b.characteristics }}</p>{% endif %}
+      <p>{{ b.sex or 'Sexo no indicado' }} · {{ bird_age(b.birth_date, b.age) }}</p>
+      <strong class="bird-price">{{ b.price|cop }}</strong>
       {% if gallery_urls(b.gallery) %}
-      <div class="bird-gallery">
+      <div class="bird-gallery" aria-label="Galería de fotografías">
         {% for image in gallery_urls(b.gallery) %}
-        <img src="{{ image }}" alt="Foto de {{ b.name }}">
+        <img src="{{ image }}" alt="Foto de {{ b.species }}">
         {% endfor %}
       </div>
       {% endif %}
       {% if can_edit %}
-      <details>
+      <details class="bird-edit">
         <summary>Editar ficha</summary>
-        <form method="post" action="{{ url_for('edit_bird',bird_id=b.id) }}" class="grid-form" enctype="multipart/form-data">
+        <form method="post" action="{{ url_for('edit_bird',bird_id=b.id) }}" class="grid-form bird-form" enctype="multipart/form-data" data-bird-form>
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          {% for name,label,value,type in [('name','Nombre',b.name,'text'),('species','Especie',b.species,'text'),('sex','Sexo',b.sex or '','text'),('age','Edad',b.age or '','text'),('birth_date','Fecha de nacimiento',b.birth_date or '','date'),('price','Precio',b.price,'number'),('availability','Disponibilidad',b.availability,'text')] %}
-          <label>{{ label }}
-            <input name="{{ name }}" type="{{ type }}" value="{{ value }}" {% if name=='price' %}min="0" step="0.01"{% endif %}>
+          <label>Especie
+            <input name="species" type="text" value="{{ b.species }}" maxlength="160" required>
           </label>
-          {% endfor %}
-          <label>Reemplazar fotografía principal
-            <input name="photo_file" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
-            <small>La foto cargada sustituye la URL; si no cambias ninguna, se conserva la imagen actual.</small>
+          <label>Sexo (opcional)
+            <input name="sex" type="text" value="{{ b.sex or '' }}" maxlength="80">
           </label>
-          <label>URL de fotografía principal (opcional)
-            <input name="photo" type="text" value="{{ b.photo or '' }}">
+          <label class="price-field">Precio (COP)
+            <input name="price" type="number" value="{{ b.price|int }}" min="0" step="1" inputmode="numeric" required>
+            <small>Escribe solo la cantidad en pesos colombianos.</small>
           </label>
-          <label>Agregar fotos a la galería
-            <input name="gallery_files" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple>
-            <small>Hasta 6 fotos por guardado, máximo 8 MB cada una.</small>
+          <label>Fecha de nacimiento (opcional)
+            <input name="birth_date" type="date" value="{{ b.birth_date or '' }}" max="{{ today_iso }}" data-birth-date>
           </label>
-          <label>Galería existente (URLs separadas por coma)
-            <textarea name="gallery">{{ gallery_urls(b.gallery)|join(', ') }}</textarea>
+          <label data-estimated-age>Edad aproximada (si no hay fecha de nacimiento)
+            <input name="age" type="text" value="{{ b.age or '' }}" maxlength="80" placeholder="Ej.: 8 meses">
           </label>
-          <label>Descripción<textarea name="description">{{ b.description or '' }}</textarea></label>
-          <label>Características<textarea name="characteristics">{{ b.characteristics or '' }}</textarea></label>
-          <label>Cuidados<textarea name="care">{{ b.care or '' }}</textarea></label>
+          <p class="age-preview" data-age-preview hidden>Edad calculada: <output data-age-output></output></p>
+          <label class="upload-field">Cambiar fotografía principal (opcional)
+            <input name="photo_file" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" data-upload>
+            <small>Si no seleccionas otra, se conserva la imagen actual.</small>
+            <small class="file-feedback" data-upload-feedback>Sin archivo seleccionado.</small>
+          </label>
+          <label class="upload-field">Agregar fotos a la galería (opcional)
+            <input name="gallery_files" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple data-upload>
+            <small>Hasta 6 fotos nuevas por guardado, máximo 8 MB cada una.</small>
+            <small class="file-feedback" data-upload-feedback>Sin archivos seleccionados.</small>
+          </label>
+          <label>Descripción (opcional)
+            <textarea name="description" rows="3">{{ b.description or '' }}</textarea>
+          </label>
+          <label>Características (opcional)
+            <textarea name="characteristics" rows="3">{{ b.characteristics or '' }}</textarea>
+          </label>
           <button class="primary">Guardar cambios</button>
         </form>
       </details>
@@ -103,4 +122,7 @@
   <p class="panel">Aún no hay ejemplares.</p>
   {% endfor %}
 </section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='birds.js') }}" defer></script>
 {% endblock %}

@@ -1,0 +1,273 @@
+.main:not(.guest) {
+  width: min(100% - 248px, 1600px);
+}
+
+.grid-form {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: 18px 20px;
+}
+
+.grid-form > * {
+  min-width: 0;
+}
+
+.grid-form label {
+  align-content: start;
+  line-height: 1.4;
+}
+
+.grid-form input,
+.grid-form select,
+.grid-form textarea {
+  min-width: 0;
+  min-height: 44px;
+}
+
+.grid-form textarea {
+  min-height: 100px;
+  resize: vertical;
+}
+
+.grid-form input[type="file"] {
+  padding: 8px;
+  font-size: 13px;
+}
+
+.grid-form input[type="file"]::file-selector-button {
+  margin-right: 10px;
+  padding: 8px 11px;
+  border: 0;
+  border-radius: 5px;
+  background: #eeede7;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.grid-form label small {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.grid-form .file-feedback {
+  color: var(--green);
+}
+
+.grid-form fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 14px 16px;
+}
+
+.grid-form fieldset legend {
+  padding: 0 5px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.grid-form .check {
+  display: inline-flex !important;
+  gap: 8px;
+  margin: 6px 12px 6px 0;
+}
+
+.grid-form .check input[type="checkbox"] {
+  width: 18px;
+  min-height: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--green);
+}
+
+.grid-form > .primary {
+  justify-self: start;
+  min-width: 160px;
+  min-height: 44px;
+}
+
+.form-intro {
+  margin: -7px 0 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.bird-form .price-field input {
+  font-variant-numeric: tabular-nums;
+}
+
+.age-preview {
+  align-self: end;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid #dfe7d9;
+  border-radius: 7px;
+  background: #f3f6f0;
+  color: #3e583f;
+  font-size: 13px;
+}
+
+.bird .bird-details {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 20px !important;
+}
+
+.bird .bird-details > * {
+  max-width: 100%;
+}
+
+.bird .bird-details h2 {
+  overflow-wrap: anywhere;
+}
+
+.bird-code {
+  color: #927b40;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+
+.bird-price {
+  margin-top: 6px;
+  font-size: 18px;
+}
+
+.bird .bird-gallery {
+  display: flex;
+  width: 100%;
+  gap: 8px;
+  overflow-x: auto;
+  margin: 10px 0;
+  padding: 4px 0 !important;
+}
+
+.bird .bird-gallery img {
+  flex: 0 0 64px;
+  width: 64px;
+  height: 64px;
+  min-height: 64px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+.bird-edit {
+  width: 100%;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.bird-edit summary {
+  color: #405d41;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.bird-edit form {
+  margin-top: 15px;
+}
+
+.users-table {
+  min-width: 980px;
+}
+
+.users-table td {
+  vertical-align: middle;
+}
+
+.user-actions {
+  display: grid;
+  min-width: 250px;
+  gap: 8px;
+}
+
+.user-actions form {
+  display: flex;
+  min-width: 0;
+  gap: 7px;
+  margin: 0;
+}
+
+.user-actions input {
+  min-width: 0;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid #d9d8d0;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.user-actions button,
+.button-link {
+  display: inline-flex;
+  flex: 0 0 auto;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 11px;
+  border: 1px solid #d8d6ca;
+  border-radius: 7px;
+  background: #f7f6f1;
+  color: #30352d;
+  font: 600 12px/1.2 system-ui, sans-serif;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.user-actions button:hover,
+.button-link:hover {
+  border-color: var(--gold);
+  background: #fbf8ee;
+}
+
+.state-pill {
+  display: inline-block;
+  padding: 4px 9px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.state-pill.is-active {
+  background: #edf2e9;
+  color: #476348;
+}
+
+.state-pill.is-inactive {
+  background: #f8e9e7;
+  color: #7f342d;
+}
+
+table tr:hover td {
+  background: #fbfaf6;
+}
+
+@media (max-width: 1100px) {
+  .grid-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .main:not(.guest) {
+    width: 100%;
+  }
+
+  .grid-form {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 15px;
+  }
+
+  .grid-form > .primary {
+    justify-self: stretch;
+    width: 100%;
+  }
+
+  .bird .bird-details {
+    padding: 15px !important;
+  }
+}

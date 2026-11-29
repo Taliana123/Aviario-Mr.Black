@@ -21,9 +21,9 @@ La interfaz web es adaptable a teléfono. `mobile-app` incluye la configuración
 
 Solo hay dos roles: `superadmin` y `usuario`. El Superadministrador administra las cuentas y permisos; cada usuario solo entra a módulos autorizados. Las rutas vuelven a validar los permisos en el servidor. El inicio de sesión usa el correo de la cuenta y valida contraseñas de 10 a 20 caracteres, con letras y números permitidos (sin guiones ni otros símbolos); se acepta cualquier dirección con formato de correo válido, pero debe pertenecer a una cuenta activa. Contraseñas con hash Werkzeug, formularios POST con token CSRF, cookies de sesión HTTPOnly y bitácora de acciones.
 
-La ficha de aves usa código, nombre, especie, foto principal, sexo, edad, fecha de nacimiento, descripción, características, cuidados, precio, disponibilidad y fecha de registro. Los campos de procedencia y nombre científico no están implementados.
+La ficha de aves identifica cada ejemplar por su especie y genera automáticamente códigos consecutivos como `Ave-0001`. El precio se registra como una cantidad entera en pesos colombianos (COP). La edad se calcula a partir de la fecha de nacimiento; si no se conoce, se puede escribir una edad aproximada. La descripción, las características y las fotografías son opcionales.
 
-En el inventario se pueden seleccionar fotos del dispositivo para la imagen principal y la galería. Se admiten JPG, PNG y WebP; cada imagen puede pesar hasta 8 MB y se almacenan en `data/uploads/`, separado de los archivos de la aplicación para conservarlas en el servidor.
+En el inventario se pueden seleccionar fotos del dispositivo para la imagen principal y la galería. Se admiten JPG, PNG y WebP; cada imagen puede pesar hasta 8 MB y se almacenan en `data/uploads/`, separado de los archivos de la aplicación para conservarlas en el servidor. Los campos antiguos que no se muestran en la ficha se mantienen en la base de datos para no eliminar información existente; la disponibilidad interna sigue utilizándose para evitar vender un ejemplar más de una vez.
 
 ## Base de datos
 

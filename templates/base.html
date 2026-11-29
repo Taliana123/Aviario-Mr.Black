@@ -1,2 +1,38 @@
-<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#11110f"><link rel="manifest" href="{{ url_for('static',filename='manifest.json') }}"><link rel="stylesheet" href="{{ url_for('static',filename='app.css') }}"><title>{% block title %}Aviario Mr. Black{% endblock %}</title></head><body>
-{% if current_user %}<aside class="sidebar"><a class="brand" href="{{ url_for('dashboard') }}"><span>MB</span><strong>AVIARIO<br>MR. BLACK</strong></a><div class="user">{{ current_user.first_name }} {{ current_user.last_name }}<small>{{ 'Superadministrador' if current_user.role=='superadmin' else 'Usuario' }}</small></div><nav><a href="{{ url_for('dashboard') }}">Inicio</a>{% if current_user.role=='superadmin' or 'birds_view' in permissions_for(current_user.id) %}<a href="{{ url_for('birds') }}">Inventario de aves</a>{% endif %}{% if current_user.role=='superadmin' or 'clients_manage' in permissions_for(current_user.id) %}<a href="{{ url_for('clients') }}">Clientes</a>{% endif %}{% if current_user.role=='superadmin' or 'requests_manage' in permissions_for(current_user.id) %}<a href="{{ url_for('requests_page') }}">Solicitudes</a>{% endif %}{% if current_user.role=='superadmin' or 'sales_manage' in permissions_for(current_user.id) %}<a href="{{ url_for('sales') }}">Ventas</a>{% endif %}{% if current_user.role=='superadmin' or 'reports_view' in permissions_for(current_user.id) %}<a href="{{ url_for('reports') }}">Reportes y actividad</a>{% endif %}{% if current_user.role=='superadmin' %}<a href="{{ url_for('users') }}">Gestión de usuarios</a>{% endif %}</nav><form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="logout">Cerrar sesión</button></form></aside>{% endif %}<main class="main {% if not current_user %}guest{% endif %}">{% with messages=get_flashed_messages(with_categories=true) %}{% for category,message in messages %}<div class="notice {{ category }}">{{ message }}</div>{% endfor %}{% endwith %}{% block content %}{% endblock %}<footer>Aviario Mr. Black · Gestión responsable del aviario</footer></main></body></html>
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#11110f">
+  <link rel="manifest" href="{{ url_for('static',filename='manifest.json') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='app.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='ui.css') }}">
+  <title>{% block title %}Aviario Mr. Black{% endblock %}</title>
+</head>
+<body>
+{% if current_user %}
+<aside class="sidebar">
+  <a class="brand" href="{{ url_for('dashboard') }}"><span>MB</span><strong>AVIARIO<br>MR. BLACK</strong></a>
+  <div class="user">{{ current_user.first_name }} {{ current_user.last_name }}<small>{{ 'Superadministrador' if current_user.role=='superadmin' else 'Usuario' }}</small></div>
+  <nav>
+    <a href="{{ url_for('dashboard') }}">Inicio</a>
+    {% if current_user.role=='superadmin' or 'birds_view' in permissions_for(current_user.id) %}<a href="{{ url_for('birds') }}">Inventario de aves</a>{% endif %}
+    {% if current_user.role=='superadmin' or 'clients_manage' in permissions_for(current_user.id) %}<a href="{{ url_for('clients') }}">Clientes</a>{% endif %}
+    {% if current_user.role=='superadmin' or 'requests_manage' in permissions_for(current_user.id) %}<a href="{{ url_for('requests_page') }}">Solicitudes</a>{% endif %}
+    {% if current_user.role=='superadmin' or 'sales_manage' in permissions_for(current_user.id) %}<a href="{{ url_for('sales') }}">Ventas</a>{% endif %}
+    {% if current_user.role=='superadmin' or 'reports_view' in permissions_for(current_user.id) %}<a href="{{ url_for('reports') }}">Reportes y actividad</a>{% endif %}
+    {% if current_user.role=='superadmin' %}<a href="{{ url_for('users') }}">Gestión de usuarios</a>{% endif %}
+  </nav>
+  <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="logout">Cerrar sesión</button></form>
+</aside>
+{% endif %}
+<main class="main {% if not current_user %}guest{% endif %}">
+  {% with messages=get_flashed_messages(with_categories=true) %}
+    {% for category,message in messages %}<div class="notice {{ category }}">{{ message }}</div>{% endfor %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+  <footer>Aviario Mr. Black · Gestión responsable del aviario</footer>
+</main>
+{% block scripts %}{% endblock %}
+</body>
+</html>
