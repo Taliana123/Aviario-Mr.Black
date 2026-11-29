@@ -1,0 +1,11 @@
+{% if not current_user %}
+<nav class="store-nav">
+  <a class="store-brand" href="{{ url_for('catalog') }}">AVIARIO MR. BLACK</a>
+  <div>
+    <a href="{{ url_for('catalog') }}">Catálogo</a>
+    <a href="{{ url_for('cart') }}">Carrito ({{ session.get('cart_bird_ids', [])|length }})</a>
+    <a href="{{ url_for('login') }}">Ingresar</a>
+    <a class="store-join" href="{{ url_for('register') }}">Crear cuenta</a>
+  </div>
+</nav>
+{% endif %}

@@ -1,0 +1,30 @@
+{% extends 'base.html' %}
+{% block title %}Carrito · Aviario Mr. Black{% endblock %}
+{% block content %}
+{% include 'store_nav.html' %}
+<header class="page-head">
+  <div><p class="eyebrow">TU PEDIDO</p><h1>Carrito</h1><p>El pedido no reserva los ejemplares hasta que el aviario confirme la disponibilidad.</p></div>
+  <a class="button-link" href="{{ url_for('catalog') }}">Seguir viendo aves</a>
+</header>
+<section class="panel cart-panel">
+  {% for bird in birds %}
+  <article class="cart-item">
+    <div>
+      <small>{{ bird.code }}</small>
+      <h2>{{ bird.species }}</h2>
+    </div>
+    <strong>{{ bird.price|cop }}</strong>
+    <form method="post" action="{{ url_for('remove_from_cart', bird_id=bird.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="secondary">Quitar</button>
+    </form>
+  </article>
+  {% else %}
+  <p>El carrito está vacío.</p>
+  {% endfor %}
+  {% if birds %}
+  <div class="cart-total"><span>Total estimado</span><strong>{{ total|cop }}</strong></div>
+  <a class="primary button-link checkout-link" href="{{ url_for('checkout') }}">Continuar con la compra</a>
+  {% endif %}
+</section>
+{% endblock %}

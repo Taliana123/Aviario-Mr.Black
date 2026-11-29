@@ -1,0 +1,31 @@
+{% extends 'base.html' %}
+{% block title %}Mis compras · Aviario Mr. Black{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><p class="eyebrow">COMPRADOR</p><h1>Mis compras</h1></div>
+  <a class="button-link" href="{{ url_for('catalog') }}">Volver al catálogo</a>
+</header>
+<section class="order-list">
+  {% for order in orders %}
+  <article class="panel order-card">
+    <header>
+      <div><small>Pedido #{{ order.id }} · {{ order.created_at }}</small><h2>{{ order.status }}</h2></div>
+      <strong>{{ order.total|cop }}</strong>
+    </header>
+    <ul class="checkout-items">
+      {% for item in items_by_order[order.id] %}
+      <li><span>{{ item.species }} · {{ item.bird_code }}</span><strong>{{ item.unit_price|cop }}</strong></li>
+      {% endfor %}
+    </ul>
+    <p>Entrega: {{ 'A domicilio' if order.delivery_method=='domicilio' else 'Recogida en el aviario' }}</p>
+    {% if order.payment_instructions %}
+    <div class="payment-instructions"><strong>Instrucciones para pagar por Nequi</strong><p>{{ order.payment_instructions }}</p></div>
+    {% elif order.status=='Pendiente de confirmación' %}
+    <p>El aviario confirmará la disponibilidad y enviará las instrucciones de pago por correo.</p>
+    {% endif %}
+  </article>
+  {% else %}
+  <p class="panel">Aún no tienes compras.</p>
+  {% endfor %}
+</section>
+{% endblock %}

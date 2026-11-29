@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+{% block title %}Verificar correo · Aviario Mr. Black{% endblock %}
+{% block content %}
+<section class="login-card">
+  <div class="emblem">MB</div>
+  <p class="eyebrow">VERIFICACIÓN</p>
+  <h1>Confirma tu correo</h1>
+  <p>Escribe el código de seis dígitos que enviamos a tu correo. El código vence en 15 minutos.</p>
+  <form method="post" action="{{ url_for('verify_email') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next_url }}">
+    <label>Correo electrónico
+      <input name="email" type="email" value="{{ email }}" maxlength="254" required autocomplete="email">
+    </label>
+    <label>Código
+      <input name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" required autocomplete="one-time-code">
+    </label>
+    <button class="primary">Verificar y continuar</button>
+  </form>
+  <form class="resend-code-form" method="post" action="{{ url_for('resend_verification_code') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="email" value="{{ email }}">
+    <input type="hidden" name="next" value="{{ next_url }}">
+    <button class="secondary">Reenviar código</button>
+  </form>
+  <p class="auth-links"><a href="{{ url_for('login', next=next_url) }}">Volver al inicio de sesión</a></p>
+</section>
+{% endblock %}

@@ -87,3 +87,44 @@ CREATE TABLE IF NOT EXISTS activity_log (
     CONSTRAINT fk_activity_log_user
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS email_verifications (
+    user_id BIGINT PRIMARY KEY,
+    code_hash CHAR(64) NOT NULL,
+    expires_at BIGINT NOT NULL,
+    last_sent_at BIGINT NOT NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    CONSTRAINT fk_email_verifications_user
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS purchase_orders (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    user_id BIGINT NOT NULL,
+    full_name VARCHAR(255) NOT NULL,
+    email VARCHAR(254) NOT NULL,
+    phone VARCHAR(40) NOT NULL,
+    delivery_method VARCHAR(24) NOT NULL,
+    delivery_address TEXT,
+    status VARCHAR(40) NOT NULL DEFAULT 'Pendiente de confirmación',
+    payment_instructions TEXT,
+    total DECIMAL(12,0) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_purchase_orders_user (user_id),
+    INDEX idx_purchase_orders_status (status),
+    CONSTRAINT fk_purchase_orders_user
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS purchase_order_items (
+    order_id BIGINT NOT NULL,
+    bird_id BIGINT NULL,
+    bird_code VARCHAR(100) NOT NULL,
+    species VARCHAR(255) NOT NULL,
+    unit_price DECIMAL(12,0) NOT NULL,
+    PRIMARY KEY (order_id, bird_code),
+    CONSTRAINT fk_purchase_order_items_order
+        FOREIGN KEY (order_id) REFERENCES purchase_orders(id) ON DELETE CASCADE,
+    CONSTRAINT fk_purchase_order_items_bird
+        FOREIGN KEY (bird_id) REFERENCES birds(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

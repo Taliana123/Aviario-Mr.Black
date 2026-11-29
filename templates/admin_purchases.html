@@ -1,0 +1,53 @@
+{% extends 'base.html' %}
+{% block title %}Compras en línea · Aviario Mr. Black{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><p class="eyebrow">SUPERADMINISTRACIÓN</p><h1>Compras en línea</h1><p>Confirma disponibilidad, envía instrucciones Nequi y registra pagos.</p></div>
+</header>
+<section class="order-list">
+  {% for order in orders %}
+  <article class="panel order-card">
+    <header>
+      <div><small>Pedido #{{ order.id }} · {{ order.created_at }}</small><h2>{{ order.status }}</h2></div>
+      <strong>{{ order.total|cop }}</strong>
+    </header>
+    <p><strong>Comprador:</strong> {{ order.full_name }} · {{ order.email }} · {{ order.phone }}</p>
+    <p><strong>Entrega:</strong> {{ 'A domicilio' if order.delivery_method=='domicilio' else 'Recogida en el aviario' }}{% if order.delivery_address %} · {{ order.delivery_address }}{% endif %}</p>
+    <ul class="checkout-items">
+      {% for item in items_by_order[order.id] %}
+      <li><span>{{ item.species }} · {{ item.bird_code }}</span><strong>{{ item.unit_price|cop }}</strong></li>
+      {% endfor %}
+    </ul>
+    {% if order.status=='Pendiente de confirmación' %}
+    <form class="order-confirm-form" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="order_id" value="{{ order.id }}">
+      <input type="hidden" name="action" value="confirm">
+      <label>Instrucciones de pago por Nequi
+        <textarea name="payment_instructions" rows="2" maxlength="1000" required placeholder="Indica cómo enviar el pago y la referencia del pedido."></textarea>
+      </label>
+      <button class="primary">Confirmar disponibilidad y enviar instrucciones</button>
+    </form>
+    {% elif order.status=='Pendiente de pago' %}
+    <div class="payment-instructions"><strong>Instrucciones enviadas</strong><p>{{ order.payment_instructions }}</p></div>
+    <form class="inline-order-action" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="order_id" value="{{ order.id }}">
+      <input type="hidden" name="action" value="paid">
+      <button class="primary">Marcar pago recibido</button>
+    </form>
+    {% endif %}
+    {% if order.status in ['Pendiente de confirmación','Pendiente de pago'] %}
+    <form class="inline-order-action" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="order_id" value="{{ order.id }}">
+      <input type="hidden" name="action" value="cancel">
+      <button class="secondary">Cancelar pedido</button>
+    </form>
+    {% endif %}
+  </article>
+  {% else %}
+  <p class="panel">Aún no hay pedidos.</p>
+  {% endfor %}
+</section>
+{% endblock %}

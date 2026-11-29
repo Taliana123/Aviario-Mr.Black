@@ -29,6 +29,14 @@ En el inventario se pueden seleccionar fotos del dispositivo para la imagen prin
 
 La aplicación crea el esquema en la base seleccionada si falta. Por defecto utiliza SQLite localmente. El SQL completo para crear la base y sus tablas está en `database/mysql_schema.sql`. Para MySQL, configura `AVIARIO_DB_ENGINE=mysql` y `AVIARIO_MYSQL_HOST`, `AVIARIO_MYSQL_PORT`, `AVIARIO_MYSQL_DATABASE`, `AVIARIO_MYSQL_USER` y `AVIARIO_MYSQL_PASSWORD` en `.env` local o en el entorno privado del servidor. La contraseña debe mantenerse fuera del repositorio. El cambio de backend no importa registros de SQLite: esa base queda intacta como respaldo y la base MySQL inicia vacía. No se conecta a la base de EDUTURNOS.
 
+### Registro público y compras
+
+Las personas pueden crear cuentas de comprador con direcciones Gmail, Googlemail, Hotmail, Outlook, Live o MSN. La cuenta solo se activa después de verificar un código de seis dígitos enviado por correo. Estas cuentas tienen el rol `usuario` y no reciben permisos operativos ni administrativos. El primer Superadministrador se sigue creando únicamente mediante el comando privado `create-superadmin`.
+
+Configura el envío de códigos con una cuenta Gmail y una contraseña de aplicación (no la contraseña normal de Gmail). En `.env` local o como variables privadas del sitio, define `AVIARIO_SMTP_USER`, `AVIARIO_SMTP_PASSWORD` y, opcionalmente, `AVIARIO_SMTP_HOST` (predeterminado `smtp.gmail.com`), `AVIARIO_SMTP_PORT` (predeterminado `587`) y `AVIARIO_SMTP_FROM`. No escribas la contraseña en el código ni la compartas por chat. Sin estas variables el sitio permite explorar el catálogo, pero no completar el registro con verificación.
+
+Los compradores pueden agregar varias aves al carrito y solicitar recogida o entrega. Los pedidos quedan pendientes y no reservan aves hasta que el Superadministrador confirme su disponibilidad. La aplicación envía entonces las instrucciones manuales de pago por Nequi; al marcar el pago recibido, reserva las aves como vendidas y registra cada operación en el módulo de ventas.
+
 ### Usar con XAMPP en local
 
 Enciende **MySQL** desde el panel de XAMPP. La base `aviario_mr_black` puede crearse importando `database/mysql_schema.sql` en phpMyAdmin (`http://localhost/phpmyadmin`). Usa un usuario MySQL dedicado con permisos solo sobre esa base. Copia `.env.example` como `.env` y configura ahí:

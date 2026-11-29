@@ -30,7 +30,7 @@ class FakeCursor:
 class MySQLAdapterTests(unittest.TestCase):
     def test_mysql_schema_file_contains_all_app_tables_and_skips_database_switch(self):
         statements = mysql_schema_statements()
-        self.assertEqual(len(statements), 7)
+        self.assertEqual(len(statements), 10)
         self.assertTrue(all(statement.startswith("CREATE TABLE IF NOT EXISTS") for statement in statements))
 
     def test_mysql_rows_support_name_and_position_access(self):

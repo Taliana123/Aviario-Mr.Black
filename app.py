@@ -1,11 +1,17 @@
+import hashlib
+import hmac
 import json
 import os
 import re
 import secrets
+import smtplib
 import sqlite3
+import ssl
 import stat
+import time
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from email.message import EmailMessage
 from functools import wraps
 from pathlib import Path
 
@@ -23,6 +29,10 @@ UPLOAD_FOLDER = DB_PATH.parent / "uploads"
 MAX_IMAGE_SIZE = 8 * 1024 * 1024
 MAX_GALLERY_UPLOADS = 6
 MAX_REQUEST_SIZE = 16 * 1024 * 1024
+EMAIL_CODE_TTL = 15 * 60
+EMAIL_CODE_RESEND_DELAY = 60
+EMAIL_CODE_MAX_ATTEMPTS = 5
+MAX_CART_ITEMS = 12
 
 def load_secret_key():
     configured=os.environ.get("AVIARIO_SECRET")
@@ -200,10 +210,27 @@ CREATE TABLE IF NOT EXISTS sales(id INTEGER PRIMARY KEY, client_id INTEGER REFER
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS activity_log(id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
  action TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS email_verifications(
+ user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, last_sent_at INTEGER NOT NULL,
+ attempts INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS purchase_orders(
+ id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ full_name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL, delivery_method TEXT NOT NULL,
+ delivery_address TEXT, status TEXT NOT NULL DEFAULT 'Pendiente de confirmación',
+ payment_instructions TEXT, total REAL NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS purchase_order_items(
+ order_id INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+ bird_id INTEGER REFERENCES birds(id) ON DELETE SET NULL, bird_code TEXT NOT NULL,
+ species TEXT NOT NULL, unit_price REAL NOT NULL, PRIMARY KEY(order_id,bird_code));
 """
 PERMISSIONS = {"birds_view", "birds_edit", "clients_manage", "requests_manage", "sales_manage", "reports_view"}
 EMAIL_PATTERN = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}\Z")
 PASSWORD_PATTERN = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]{10,20}\Z")
+CUSTOMER_EMAIL_DOMAINS = {
+    "gmail.com", "googlemail.com", "hotmail.com", "hotmail.es", "hotmail.com.co",
+    "outlook.com", "outlook.es", "outlook.com.co", "live.com", "live.com.co", "msn.com",
+}
 
 class MySQLRow(dict):
     def __getitem__(self, key):
@@ -268,6 +295,9 @@ class MySQLConnection:
     def commit(self):
         self._connection.commit()
 
+    def rollback(self):
+        self._connection.rollback()
+
     def close(self):
         self._connection.close()
 
@@ -319,8 +349,76 @@ def valid_email(value):
     local = email.rsplit("@", 1)[0]
     return len(local) <= 64 and not local.startswith(".") and not local.endswith(".") and ".." not in local
 
+def valid_customer_email(value):
+    email = (value or "").strip().lower()
+    return valid_email(email) and email.rsplit("@", 1)[1] in CUSTOMER_EMAIL_DOMAINS
+
+def safe_local_next(value):
+    if value and value.startswith("/") and not value.startswith("//") and "\r" not in value and "\n" not in value:
+        return value
+    return ""
+
+def smtp_settings():
+    username = os.environ.get("AVIARIO_SMTP_USER", "").strip()
+    password = os.environ.get("AVIARIO_SMTP_PASSWORD", "")
+    if not username or not password:
+        raise RuntimeError("El envío de correo no está configurado. Contacta al administrador del aviario.")
+    try:
+        port = int(os.environ.get("AVIARIO_SMTP_PORT", "587"))
+    except ValueError as error:
+        raise RuntimeError("El puerto SMTP configurado no es válido.") from error
+    if not 1 <= port <= 65535:
+        raise RuntimeError("El puerto SMTP configurado no es válido.")
+    host = os.environ.get("AVIARIO_SMTP_HOST", "smtp.gmail.com").strip()
+    return host, port, username, password, os.environ.get("AVIARIO_SMTP_FROM", username).strip()
+
+def send_email(to_address, subject, body):
+    host, port, username, password, sender = smtp_settings()
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = sender
+    message["To"] = to_address
+    message.set_content(body)
+    with smtplib.SMTP(host, port, timeout=15) as smtp:
+        smtp.ehlo()
+        smtp.starttls(context=ssl.create_default_context())
+        smtp.ehlo()
+        smtp.login(username, password)
+        smtp.send_message(message)
+
+def verification_code_hash(user_id, code):
+    secret = str(app.config["SECRET_KEY"]).encode("utf-8")
+    payload = f"{user_id}:{code}".encode("utf-8")
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+
+def send_verification_email(email, code):
+    send_email(
+        email,
+        "Verifica tu correo · Aviario Mr. Black",
+        f"Tu código de verificación es {code}. Vence en 15 minutos. Si no solicitaste esta cuenta, ignora este mensaje.",
+    )
+
+def send_order_payment_email(order, items):
+    item_lines = "\n".join(
+        f"- {item['species']} ({item['bird_code']}): {format_cop(item['unit_price'])}"
+        for item in items
+    )
+    body = (
+        f"Hola {order['full_name']},\n\n"
+        f"El aviario confirmó tu pedido #{order['id']}.\n\n"
+        f"{item_lines}\n\n"
+        f"Total: {format_cop(order['total'])}\n"
+        f"Entrega: {order['delivery_method']}\n\n"
+        f"Instrucciones para pagar por Nequi:\n{order['payment_instructions']}\n\n"
+        "Cuando realices el pago, responde a este correo para que el aviario lo confirme."
+    )
+    send_email(order["email"], f"Instrucciones de pago del pedido #{order['id']}", body)
+
 def valid_password(value):
     return bool(PASSWORD_PATTERN.fullmatch(value or ""))
+
+def valid_login_password(value):
+    return isinstance(value, str) and 0 < len(value) <= 1024
 
 def db():
     if "db" not in g:
@@ -422,18 +520,177 @@ def login():
         password = request.form.get("password", "")
         if not valid_email(email):
             flash("Ingresa un correo electrónico válido.", "error")
-        elif not valid_password(password):
-            flash("La contraseña debe tener entre 10 y 20 caracteres: letras y números, sin guiones ni símbolos.", "error")
-        else:
-            u = db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
-            if u and u["active"] and check_password_hash(u["password_hash"], password):
-                session.clear(); session["user_id"] = u["id"]; session["csrf_token"] = secrets.token_urlsafe(32)
-                db().execute("UPDATE users SET last_login=CURRENT_TIMESTAMP WHERE id=?", (u["id"],)); db().commit()
-                g.user=u; log("Inicio de sesión")
-                target=request.args.get("next", "")
-                return redirect(target if target.startswith("/") and not target.startswith("//") else url_for("dashboard"))
+        elif not valid_login_password(password):
             flash("Correo o contraseña incorrectos.", "error")
-    return render_template("login.html")
+        else:
+            conn = db()
+            u = conn.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+            if u and u["active"] and check_password_hash(u["password_hash"], password):
+                cart_bird_ids = session.get("cart_bird_ids", [])
+                session.clear()
+                session["cart_bird_ids"] = cart_bird_ids
+                session["user_id"] = u["id"]
+                session["csrf_token"] = secrets.token_urlsafe(32)
+                conn.execute("UPDATE users SET last_login=CURRENT_TIMESTAMP WHERE id=?", (u["id"],))
+                conn.commit()
+                g.user = u
+                log("Inicio de sesión")
+                target = safe_local_next(request.form.get("next") or request.args.get("next"))
+                if target:
+                    return redirect(target)
+                if u["role"] == "usuario" and not conn.execute(
+                    "SELECT 1 FROM user_permissions WHERE user_id=? LIMIT 1", (u["id"],)
+                ).fetchone():
+                    return redirect(url_for("catalog"))
+                return redirect(url_for("dashboard"))
+            if u and not u["active"] and conn.execute(
+                "SELECT 1 FROM email_verifications WHERE user_id=?", (u["id"],)
+            ).fetchone():
+                flash("Confirma tu correo para activar la cuenta.", "error")
+                return redirect(url_for("verify_email", email=email, next=safe_local_next(request.form.get("next"))))
+            flash("Correo o contraseña incorrectos.", "error")
+    return render_template(
+        "login.html",
+        next_url=safe_local_next(request.values.get("next") or request.args.get("next")),
+    )
+
+@app.route("/registro", methods=["GET", "POST"])
+def register():
+    next_url = safe_local_next(request.values.get("next") or request.args.get("next"))
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        if not valid_customer_email(email):
+            flash("Regístrate con un correo Gmail, Hotmail u Outlook válido.", "error")
+        elif not valid_password(password):
+            flash("La contraseña debe tener entre 10 y 20 caracteres: letras y números, sin símbolos.", "error")
+        else:
+            try:
+                smtp_settings()
+            except RuntimeError as error:
+                flash(str(error), "error")
+            else:
+                conn = db()
+                existing = conn.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+                if existing and existing["active"]:
+                    flash("Ese correo ya tiene una cuenta. Inicia sesión.", "error")
+                elif existing and conn.execute(
+                    "SELECT 1 FROM email_verifications WHERE user_id=?", (existing["id"],)
+                ).fetchone():
+                    flash("La cuenta ya está pendiente de verificación. Solicita un nuevo código.", "error")
+                    return redirect(url_for("verify_email", email=email, next=next_url))
+                elif existing:
+                    flash("No se pudo crear la cuenta. Contacta al administrador.", "error")
+                else:
+                    code = f"{secrets.randbelow(1_000_000):06d}"
+                    cursor = conn.execute(
+                        "INSERT INTO users(first_name,last_name,username,email,password_hash,role,active) "
+                        "VALUES(?,?,?,?,?,'usuario',0)",
+                        ("Cliente", "", f"buyer-{secrets.token_hex(8)}", email, generate_password_hash(password)),
+                    )
+                    user_id = cursor.lastrowid
+                    now = int(time.time())
+                    conn.execute(
+                        "INSERT INTO email_verifications(user_id,code_hash,expires_at,last_sent_at) VALUES(?,?,?,?)",
+                        (user_id, verification_code_hash(user_id, code), now + EMAIL_CODE_TTL, now),
+                    )
+                    conn.commit()
+                    try:
+                        send_verification_email(email, code)
+                    except (OSError, smtplib.SMTPException) as error:
+                        app.logger.warning("No se pudo enviar el correo de verificación: %s", type(error).__name__)
+                        conn.execute(
+                            "UPDATE email_verifications SET last_sent_at=? WHERE user_id=?",
+                            (now - EMAIL_CODE_RESEND_DELAY, user_id),
+                        )
+                        conn.commit()
+                        flash("La cuenta quedó pendiente, pero no se pudo enviar el código. Intenta reenviarlo.", "error")
+                    else:
+                        flash("Te enviamos un código de verificación. Revisa tu correo.", "success")
+                    log("Registro público pendiente de verificación")
+                    return redirect(url_for("verify_email", email=email, next=next_url))
+    return render_template("register.html", next_url=next_url)
+
+@app.route("/verificar-correo", methods=["GET", "POST"])
+def verify_email():
+    email = request.values.get("email", "").strip().lower()
+    next_url = safe_local_next(request.values.get("next") or request.args.get("next"))
+    if request.method == "POST":
+        code = request.form.get("code", "").strip()
+        if not valid_customer_email(email) or not re.fullmatch(r"\d{6}", code):
+            flash("El correo o el código no son válidos.", "error")
+        else:
+            conn = db()
+            user = conn.execute("SELECT * FROM users WHERE email=? AND active=0", (email,)).fetchone()
+            verification = conn.execute(
+                "SELECT * FROM email_verifications WHERE user_id=?", (user["id"],)
+            ).fetchone() if user else None
+            now = int(time.time())
+            if not user or not verification:
+                flash("No encontramos una cuenta pendiente para esos datos.", "error")
+            elif now > verification["expires_at"]:
+                flash("El código venció. Solicita uno nuevo.", "error")
+            elif verification["attempts"] >= EMAIL_CODE_MAX_ATTEMPTS:
+                flash("Se agotaron los intentos. Solicita un código nuevo.", "error")
+            elif not hmac.compare_digest(
+                verification["code_hash"], verification_code_hash(user["id"], code)
+            ):
+                conn.execute(
+                    "UPDATE email_verifications SET attempts=attempts+1 WHERE user_id=?",
+                    (user["id"],),
+                )
+                conn.commit()
+                flash("El código es incorrecto.", "error")
+            else:
+                conn.execute("UPDATE users SET active=1,last_login=CURRENT_TIMESTAMP WHERE id=?", (user["id"],))
+                conn.execute("DELETE FROM email_verifications WHERE user_id=?", (user["id"],))
+                conn.commit()
+                session["user_id"] = user["id"]
+                session["csrf_token"] = secrets.token_urlsafe(32)
+                session.setdefault("cart_bird_ids", [])
+                g.user = conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
+                log("Verificación de correo e inicio de sesión")
+                flash("Correo verificado. Ya puedes comprar en el catálogo.", "success")
+                return redirect(next_url or url_for("catalog"))
+    return render_template("verify_email.html", email=email, next_url=next_url)
+
+@app.post("/reenviar-codigo")
+def resend_verification_code():
+    email = request.form.get("email", "").strip().lower()
+    next_url = safe_local_next(request.form.get("next"))
+    if not valid_customer_email(email):
+        flash("Si hay una cuenta pendiente, recibirás un código cuando los datos sean válidos.", "success")
+        return redirect(url_for("verify_email", next=next_url))
+    conn = db()
+    user = conn.execute("SELECT * FROM users WHERE email=? AND active=0", (email,)).fetchone()
+    verification = conn.execute(
+        "SELECT * FROM email_verifications WHERE user_id=?", (user["id"],)
+    ).fetchone() if user else None
+    if not user or not verification:
+        flash("Si hay una cuenta pendiente, recibirás un código cuando los datos sean válidos.", "success")
+        return redirect(url_for("verify_email", next=next_url))
+    now = int(time.time())
+    if now - verification["last_sent_at"] < EMAIL_CODE_RESEND_DELAY:
+        flash("Espera un minuto antes de solicitar otro código.", "error")
+        return redirect(url_for("verify_email", email=email, next=next_url))
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    try:
+        smtp_settings()
+        send_verification_email(email, code)
+    except RuntimeError as error:
+        flash(str(error), "error")
+        return redirect(url_for("verify_email", email=email, next=next_url))
+    except (OSError, smtplib.SMTPException) as error:
+        app.logger.warning("No se pudo reenviar el código: %s", type(error).__name__)
+        flash("No se pudo enviar el código. Intenta de nuevo más tarde.", "error")
+        return redirect(url_for("verify_email", email=email, next=next_url))
+    conn.execute(
+        "UPDATE email_verifications SET code_hash=?,expires_at=?,last_sent_at=?,attempts=0 WHERE user_id=?",
+        (verification_code_hash(user["id"], code), now + EMAIL_CODE_TTL, now, user["id"]),
+    )
+    conn.commit()
+    flash("Te enviamos un nuevo código. Revisa tu correo.", "success")
+    return redirect(url_for("verify_email", email=email, next=next_url))
 
 @app.post("/logout")
 @login_required
@@ -450,6 +707,244 @@ def dashboard():
     if "requests_manage" in allowed: stats["requests"]=conn.execute("SELECT COUNT(*) FROM requests WHERE status='Pendiente'").fetchone()[0]
     if "sales_manage" in allowed: stats["sales"]=conn.execute("SELECT COALESCE(SUM(amount),0) FROM sales WHERE status='Confirmada'").fetchone()[0]
     return render_template("dashboard.html", stats=stats, allowed=allowed)
+
+def cart_birds():
+    conn = db()
+    raw_ids = session.get("cart_bird_ids", [])
+    bird_ids = []
+    if isinstance(raw_ids, list):
+        for value in raw_ids:
+            if isinstance(value, int) and value > 0 and value not in bird_ids:
+                bird_ids.append(value)
+            if len(bird_ids) >= MAX_CART_ITEMS:
+                break
+    available = []
+    for bird_id in bird_ids:
+        bird = conn.execute(
+            "SELECT id,code,species,photo,price FROM birds WHERE id=? AND availability='Disponible'",
+            (bird_id,),
+        ).fetchone()
+        if bird:
+            available.append(bird)
+    session["cart_bird_ids"] = [bird["id"] for bird in available]
+    return available
+
+@app.get("/catalogo")
+def catalog():
+    birds_for_sale = db().execute(
+        "SELECT id,code,species,photo,description,price FROM birds "
+        "WHERE availability='Disponible' ORDER BY id DESC"
+    ).fetchall()
+    return render_template("catalog.html", birds=birds_for_sale, cart_count=len(cart_birds()))
+
+@app.post("/carrito/agregar/<int:bird_id>")
+def add_to_cart(bird_id):
+    bird = db().execute(
+        "SELECT id FROM birds WHERE id=? AND availability='Disponible'", (bird_id,)
+    ).fetchone()
+    if not bird:
+        flash("Ese ejemplar ya no está disponible.", "error")
+        return redirect(url_for("catalog"))
+    bird_ids = [item["id"] for item in cart_birds()]
+    if bird_id not in bird_ids:
+        if len(bird_ids) >= MAX_CART_ITEMS:
+            flash(f"El carrito admite hasta {MAX_CART_ITEMS} ejemplares.", "error")
+            return redirect(url_for("catalog"))
+        bird_ids.append(bird_id)
+        session["cart_bird_ids"] = bird_ids
+    flash("Ave agregada al carrito.", "success")
+    return redirect(url_for("cart"))
+
+@app.get("/carrito")
+def cart():
+    birds_in_cart = cart_birds()
+    total = sum(int(Decimal(str(bird["price"])).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+                for bird in birds_in_cart)
+    return render_template("cart.html", birds=birds_in_cart, total=total)
+
+@app.post("/carrito/quitar/<int:bird_id>")
+def remove_from_cart(bird_id):
+    session["cart_bird_ids"] = [
+        item["id"] for item in cart_birds() if item["id"] != bird_id
+    ]
+    flash("Ave retirada del carrito.", "success")
+    return redirect(url_for("cart"))
+
+@app.route("/checkout", methods=["GET", "POST"])
+@login_required
+def checkout():
+    birds_in_cart = cart_birds()
+    if not birds_in_cart:
+        flash("Tu carrito está vacío o alguno de los ejemplares ya no está disponible.", "error")
+        return redirect(url_for("catalog"))
+    if request.method == "POST":
+        full_name = request.form.get("full_name", "").strip()
+        phone = request.form.get("phone", "").strip()
+        delivery_method = request.form.get("delivery_method", "")
+        delivery_address = request.form.get("delivery_address", "").strip()
+        if not full_name or len(full_name) > 255 or not phone or len(phone) > 40:
+            flash("Ingresa tu nombre y un teléfono de contacto válido.", "error")
+        elif delivery_method not in {"recogida", "domicilio"}:
+            flash("Selecciona cómo deseas recibir el pedido.", "error")
+        elif delivery_method == "domicilio" and (not delivery_address or len(delivery_address) > 1000):
+            flash("Ingresa la dirección para la entrega a domicilio.", "error")
+        else:
+            conn = db()
+            current_birds = []
+            for item in birds_in_cart:
+                bird = conn.execute(
+                    "SELECT id,code,species,price FROM birds WHERE id=? AND availability='Disponible'",
+                    (item["id"],),
+                ).fetchone()
+                if not bird:
+                    flash("Un ejemplar del carrito dejó de estar disponible. Revisa tu carrito.", "error")
+                    return redirect(url_for("cart"))
+                current_birds.append(bird)
+            prices = [
+                int(Decimal(str(bird["price"])).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+                for bird in current_birds
+            ]
+            total = sum(prices)
+            order_cursor = conn.execute(
+                "INSERT INTO purchase_orders(user_id,full_name,email,phone,delivery_method,delivery_address,total) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (g.user["id"], full_name, g.user["email"], phone, delivery_method,
+                 delivery_address or None, total),
+            )
+            order_id = order_cursor.lastrowid
+            for bird, price in zip(current_birds, prices):
+                conn.execute(
+                    "INSERT INTO purchase_order_items(order_id,bird_id,bird_code,species,unit_price) "
+                    "VALUES(?,?,?,?,?)",
+                    (order_id, bird["id"], bird["code"], bird["species"], price),
+                )
+            conn.commit()
+            session["cart_bird_ids"] = []
+            log("Registro de pedido público")
+            flash(f"Pedido #{order_id} recibido. El aviario confirmará disponibilidad y pago por Nequi.", "success")
+            return redirect(url_for("my_orders"))
+    total = sum(int(Decimal(str(bird["price"])).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+                for bird in birds_in_cart)
+    return render_template("checkout.html", birds=birds_in_cart, total=total)
+
+@app.get("/mis-compras")
+@login_required
+def my_orders():
+    conn = db()
+    orders = conn.execute(
+        "SELECT * FROM purchase_orders WHERE user_id=? ORDER BY id DESC", (g.user["id"],)
+    ).fetchall()
+    items_by_order = {}
+    for order in orders:
+        items_by_order[order["id"]] = conn.execute(
+            "SELECT * FROM purchase_order_items WHERE order_id=? ORDER BY bird_code",
+            (order["id"],),
+        ).fetchall()
+    return render_template("my_orders.html", orders=orders, items_by_order=items_by_order)
+
+@app.route("/admin/compras", methods=["GET", "POST"])
+@permission_required("users_manage")
+def manage_purchases():
+    conn = db()
+    if request.method == "POST":
+        order_id = int(request.form.get("order_id", "0"))
+        action = request.form.get("action", "")
+        order = conn.execute("SELECT * FROM purchase_orders WHERE id=?", (order_id,)).fetchone()
+        if not order:
+            abort(404)
+        items = conn.execute(
+            "SELECT * FROM purchase_order_items WHERE order_id=? ORDER BY bird_code", (order_id,)
+        ).fetchall()
+        if action == "confirm":
+            instructions = request.form.get("payment_instructions", "").strip()
+            if order["status"] != "Pendiente de confirmación" or not instructions:
+                abort(400, "El pedido no se puede confirmar o faltan las instrucciones de pago.")
+            for item in items:
+                if not item["bird_id"]:
+                    conn.rollback()
+                    flash("Uno de los ejemplares ya no existe; no se confirmó el pedido.", "error")
+                    return redirect(url_for("manage_purchases"))
+                cursor = conn.execute(
+                    "UPDATE birds SET availability='Reservada' WHERE id=? AND availability='Disponible'",
+                    (item["bird_id"],),
+                )
+                if cursor.rowcount != 1:
+                    conn.rollback()
+                    flash("Uno de los ejemplares ya no está disponible; no se confirmó el pedido.", "error")
+                    return redirect(url_for("manage_purchases"))
+            conn.execute(
+                "UPDATE purchase_orders SET status='Pendiente de pago',payment_instructions=? WHERE id=?",
+                (instructions, order_id),
+            )
+            conn.commit()
+            order = conn.execute("SELECT * FROM purchase_orders WHERE id=?", (order_id,)).fetchone()
+            try:
+                send_order_payment_email(order, items)
+            except (RuntimeError, OSError, smtplib.SMTPException) as error:
+                app.logger.warning("No se pudieron enviar instrucciones de pago: %s", type(error).__name__)
+                flash("Pedido confirmado; no se pudo enviar el correo. Contacta al comprador.", "error")
+            else:
+                flash("Pedido confirmado y enviado al correo del comprador.", "success")
+            log(f"Confirmación de pedido #{order_id}")
+        elif action == "paid":
+            if order["status"] != "Pendiente de pago":
+                abort(400, "El pedido no está pendiente de pago.")
+            client = conn.execute(
+                "SELECT id FROM clients WHERE email=? ORDER BY id LIMIT 1", (order["email"],)
+            ).fetchone()
+            if client:
+                client_id = client["id"]
+            else:
+                client_cursor = conn.execute(
+                    "INSERT INTO clients(name,email,phone,notes) VALUES(?,?,?,'Comprador del catálogo en línea')",
+                    (order["full_name"], order["email"], order["phone"]),
+                )
+                client_id = client_cursor.lastrowid
+            for item in items:
+                if not item["bird_id"]:
+                    conn.rollback()
+                    flash("No se puede confirmar el pago: falta un ejemplar del pedido.", "error")
+                    return redirect(url_for("manage_purchases"))
+                cursor = conn.execute(
+                    "UPDATE birds SET availability='Vendida' WHERE id=? AND availability='Reservada'",
+                    (item["bird_id"],),
+                )
+                if cursor.rowcount != 1:
+                    conn.rollback()
+                    flash("No se puede confirmar el pago: el estado de un ejemplar cambió.", "error")
+                    return redirect(url_for("manage_purchases"))
+                conn.execute(
+                    "INSERT INTO sales(client_id,bird_id,amount) VALUES(?,?,?)",
+                    (client_id, item["bird_id"], item["unit_price"]),
+                )
+            conn.execute("UPDATE purchase_orders SET status='Pagada' WHERE id=?", (order_id,))
+            conn.commit()
+            log(f"Pago confirmado para el pedido #{order_id}")
+            flash("Pago confirmado; la venta quedó registrada.", "success")
+        elif action == "cancel":
+            if order["status"] not in {"Pendiente de confirmación", "Pendiente de pago"}:
+                abort(400, "El pedido ya no se puede cancelar.")
+            for item in items:
+                if item["bird_id"]:
+                    conn.execute(
+                        "UPDATE birds SET availability='Disponible' WHERE id=? AND availability='Reservada'",
+                        (item["bird_id"],),
+                    )
+            conn.execute("UPDATE purchase_orders SET status='Cancelada' WHERE id=?", (order_id,))
+            conn.commit()
+            log(f"Cancelación de pedido #{order_id}")
+            flash("Pedido cancelado.", "success")
+        else:
+            abort(400, "Acción de pedido no válida.")
+        return redirect(url_for("manage_purchases"))
+    orders = conn.execute("SELECT * FROM purchase_orders ORDER BY id DESC").fetchall()
+    items_by_order = {}
+    for order in orders:
+        items_by_order[order["id"]] = conn.execute(
+            "SELECT * FROM purchase_order_items WHERE order_id=? ORDER BY bird_code",
+            (order["id"],),
+        ).fetchall()
+    return render_template("admin_purchases.html", orders=orders, items_by_order=items_by_order)
 
 @app.route("/aves", methods=["GET","POST"])
 @permission_required("birds_view")
@@ -479,7 +974,6 @@ def birds():
     return render_template("birds.html", birds=db().execute("SELECT * FROM birds ORDER BY id DESC").fetchall(), can_edit=g.user["role"]=="superadmin" or bool(db().execute("SELECT 1 FROM user_permissions WHERE user_id=? AND permission='birds_edit'",(g.user['id'],)).fetchone()), gallery_urls=gallery_urls)
 
 @app.get("/uploads/<filename>")
-@permission_required("birds_view")
 def uploaded_image(filename):
     if Path(filename).name != filename:
         abort(404)

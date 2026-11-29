@@ -1,0 +1,36 @@
+{% extends 'base.html' %}
+{% block title %}Catálogo · Aviario Mr. Black{% endblock %}
+{% block content %}
+{% include 'store_nav.html' %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">AVIARIO MR. BLACK</p>
+    <h1>Catálogo de aves</h1>
+    <p>Consulta ejemplares disponibles y agrega tus favoritos al carrito.</p>
+  </div>
+  <a class="button-link" href="{{ url_for('cart') }}">Carrito ({{ cart_count }})</a>
+</header>
+<section class="catalog-grid">
+  {% for bird in birds %}
+  <article class="catalog-card panel">
+    {% if bird.photo %}
+    <img class="catalog-photo" src="{{ bird.photo }}" alt="Fotografía de {{ bird.species }}">
+    {% else %}
+    <div class="catalog-placeholder" aria-hidden="true">Ave</div>
+    {% endif %}
+    <div class="catalog-details">
+      <small>{{ bird.code }}</small>
+      <h2>{{ bird.species }}</h2>
+      <p>{{ bird.description or 'Consulta al aviario para más información.' }}</p>
+      <strong>{{ bird.price|cop }}</strong>
+      <form method="post" action="{{ url_for('add_to_cart', bird_id=bird.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="primary">Agregar al carrito</button>
+      </form>
+    </div>
+  </article>
+  {% else %}
+  <p class="panel">En este momento no hay aves disponibles para compra.</p>
+  {% endfor %}
+</section>
+{% endblock %}

@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block title %}Crear cuenta · Aviario Mr. Black{% endblock %}
+{% block content %}
+<section class="login-card">
+  <div class="emblem">MB</div>
+  <p class="eyebrow">CUENTA DE COMPRADOR</p>
+  <h1>Crear cuenta</h1>
+  <p>Regístrate con Gmail, Hotmail u Outlook para realizar pedidos. Te enviaremos un código para verificar el correo.</p>
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next_url }}">
+    <label>Correo electrónico
+      <input name="email" type="email" maxlength="254" required autocomplete="email">
+    </label>
+    <label>Contraseña
+      <input name="password" type="password" minlength="10" maxlength="20" pattern="[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]{10,20}" title="Usa de 10 a 20 caracteres: letras y números, sin guiones ni símbolos." required autocomplete="new-password">
+      <small>De 10 a 20 caracteres: letras y números, sin símbolos.</small>
+    </label>
+    <button class="primary">Enviar código de verificación</button>
+  </form>
+  <p class="auth-links">¿Ya tienes cuenta? <a href="{{ url_for('login', next=next_url) }}">Iniciar sesión</a></p>
+</section>
+{% endblock %}

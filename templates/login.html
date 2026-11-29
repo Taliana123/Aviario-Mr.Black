@@ -1,1 +1,25 @@
-{% extends 'base.html' %}{% block title %}Ingresar · Aviario Mr. Black{% endblock %}{% block content %}<section class="login-card"><div class="emblem">MB</div><p class="eyebrow">AVIARIO MR. BLACK</p><h1>Iniciar sesión</h1><p>Accede a las herramientas de gestión del aviario.</p><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Usuario o correo<input name="username" required autocomplete="username"></label><label>Contraseña<input type="password" name="password" required autocomplete="current-password"></label><button class="primary">Ingresar</button></form></section>{% endblock %}
+{% extends 'base.html' %}
+{% block title %}Ingresar · Aviario Mr. Black{% endblock %}
+{% block content %}
+<section class="login-card">
+  <div class="emblem">MB</div>
+  <p class="eyebrow">AVIARIO MR. BLACK</p>
+  <h1>Iniciar sesión</h1>
+  <p>Accede a tus compras o a las herramientas autorizadas del aviario.</p>
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next_url }}">
+    <label>Correo electrónico
+      <input name="email" type="email" maxlength="254" required autocomplete="email">
+      <small>Usa el correo asociado a tu cuenta activa.</small>
+    </label>
+    <label>Contraseña
+      <input type="password" name="password" maxlength="1024" required autocomplete="current-password">
+      <small>Ingresa la contraseña asociada a tu cuenta.</small>
+    </label>
+    <button class="primary">Ingresar</button>
+  </form>
+  <p class="auth-links">¿Aún no tienes cuenta? <a href="{{ url_for('register', next=next_url) }}">Crear cuenta</a></p>
+  <p class="auth-links"><a href="{{ url_for('catalog') }}">Ver catálogo sin iniciar sesión</a></p>
+</section>
+{% endblock %}

@@ -1,0 +1,34 @@
+{% extends 'base.html' %}
+{% block title %}Finalizar compra · Aviario Mr. Black{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><p class="eyebrow">PEDIDO</p><h1>Datos de entrega</h1><p>El pago se coordina manualmente por Nequi después de confirmar disponibilidad.</p></div>
+</header>
+<section class="panel checkout-panel">
+  <h2>Ejemplares</h2>
+  <ul class="checkout-items">
+    {% for bird in birds %}<li><span>{{ bird.species }} · {{ bird.code }}</span><strong>{{ bird.price|cop }}</strong></li>{% endfor %}
+  </ul>
+  <p class="checkout-total">Total estimado <strong>{{ total|cop }}</strong></p>
+  <form class="grid-form checkout-form" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Nombre completo
+      <input name="full_name" type="text" maxlength="255" required autocomplete="name">
+    </label>
+    <label>Teléfono
+      <input name="phone" type="tel" maxlength="40" required autocomplete="tel">
+    </label>
+    <label>Forma de entrega
+      <select name="delivery_method" required>
+        <option value="">Selecciona una opción</option>
+        <option value="recogida">Recogida en el aviario</option>
+        <option value="domicilio">Entrega a domicilio</option>
+      </select>
+    </label>
+    <label>Dirección para entrega (si aplica)
+      <textarea name="delivery_address" maxlength="1000" rows="3"></textarea>
+    </label>
+    <button class="primary">Enviar pedido</button>
+  </form>
+</section>
+{% endblock %}

@@ -3,5 +3,6 @@ __pycache__/
 *.py[cod]
 .env
 .alwaysdata-api-token
+data/.secret_key
 data/*.sqlite3
 data/uploads/
