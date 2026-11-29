@@ -23,6 +23,8 @@ Solo hay dos roles: `superadmin` y `usuario`. El Superadministrador administra l
 
 La ficha de aves usa código, nombre, especie, foto principal, sexo, edad, fecha de nacimiento, descripción, características, cuidados, precio, disponibilidad y fecha de registro. Los campos de procedencia y nombre científico no están implementados.
 
+En el inventario se pueden seleccionar fotos del dispositivo para la imagen principal y la galería. Se admiten JPG, PNG y WebP; cada imagen puede pesar hasta 8 MB y se almacenan en `data/uploads/`, separado de los archivos de la aplicación para conservarlas en el servidor.
+
 ## Base de datos
 
 La aplicación crea el esquema en la base seleccionada si falta. Por defecto utiliza SQLite localmente. El SQL completo para crear la base y sus tablas está en `database/mysql_schema.sql`. Para MySQL, configura `AVIARIO_DB_ENGINE=mysql` y `AVIARIO_MYSQL_HOST`, `AVIARIO_MYSQL_PORT`, `AVIARIO_MYSQL_DATABASE`, `AVIARIO_MYSQL_USER` y `AVIARIO_MYSQL_PASSWORD` en `.env` local o en el entorno privado del servidor. La contraseña debe mantenerse fuera del repositorio. El cambio de backend no importa registros de SQLite: esa base queda intacta como respaldo y la base MySQL inicia vacía. No se conecta a la base de EDUTURNOS.

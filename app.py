@@ -1,4 +1,5 @@
 import os
+import json
 import re
 import secrets
 import sqlite3
@@ -7,14 +8,19 @@ from functools import wraps
 from pathlib import Path
 
 from dotenv import load_dotenv
-from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, g, redirect, render_template, request, send_from_directory, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.exceptions import RequestEntityTooLarge
 
 BASE = Path(__file__).resolve().parent
 load_dotenv(BASE / ".env")
 DB_PATH = Path(os.environ.get("AVIARIO_DB", BASE / "data" / "aviario.sqlite3"))
 DB_ENGINE = os.environ.get("AVIARIO_DB_ENGINE", "sqlite").strip().lower()
 MYSQL_SCHEMA_PATH = BASE / "database" / "mysql_schema.sql"
+UPLOAD_FOLDER = DB_PATH.parent / "uploads"
+MAX_IMAGE_SIZE = 8 * 1024 * 1024
+MAX_GALLERY_UPLOADS = 6
+MAX_REQUEST_SIZE = 16 * 1024 * 1024
 
 def load_secret_key():
     configured=os.environ.get("AVIARIO_SECRET")
@@ -36,7 +42,61 @@ def load_secret_key():
 
 app = Flask(__name__)
 app.config.update(SECRET_KEY=load_secret_key(), SESSION_COOKIE_HTTPONLY=True,
-                  SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=os.environ.get("AVIARIO_HTTPS", "0") == "1")
+                  SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=os.environ.get("AVIARIO_HTTPS", "0") == "1",
+                  MAX_CONTENT_LENGTH=MAX_REQUEST_SIZE)
+
+IMAGE_SIGNATURES = {
+    ".jpg": lambda data: data.startswith(b"\xff\xd8\xff"),
+    ".jpeg": lambda data: data.startswith(b"\xff\xd8\xff"),
+    ".png": lambda data: data.startswith(b"\x89PNG\r\n\x1a\n"),
+    ".webp": lambda data: len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP",
+}
+
+def _validate_image_upload(upload):
+    extension = Path(upload.filename).suffix.lower()
+    signature_check = IMAGE_SIGNATURES.get(extension)
+    if not signature_check:
+        raise ValueError("Formato no compatible. Usa imágenes JPG, PNG o WebP.")
+    data = upload.stream.read(MAX_IMAGE_SIZE + 1)
+    if not data:
+        raise ValueError("El archivo de imagen está vacío.")
+    if len(data) > MAX_IMAGE_SIZE:
+        raise ValueError("Cada imagen debe pesar 8 MB o menos.")
+    if not signature_check(data):
+        raise ValueError("El contenido del archivo no coincide con una imagen JPG, PNG o WebP.")
+    return extension, data
+
+def _image_uploads(field_name, max_files):
+    uploads = [upload for upload in request.files.getlist(field_name) if upload and upload.filename]
+    if len(uploads) > max_files:
+        raise ValueError(f"Puedes cargar un máximo de {max_files} imágenes en este campo.")
+    return [_validate_image_upload(upload) for upload in uploads]
+
+def _save_validated_image(validated_image):
+    extension, data = validated_image
+    UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
+    filename = f"{secrets.token_hex(16)}{extension}"
+    target = UPLOAD_FOLDER / filename
+    temporary = UPLOAD_FOLDER / f".{filename}.tmp"
+    with temporary.open("xb") as image_file:
+        image_file.write(data)
+    os.replace(temporary, target)
+    return url_for("uploaded_image", filename=filename)
+
+def gallery_urls(value):
+    if not value:
+        return []
+    try:
+        parsed = json.loads(value)
+        if isinstance(parsed, list):
+            return [item for item in parsed if isinstance(item, str) and item]
+    except json.JSONDecodeError:
+        pass
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+@app.errorhandler(RequestEntityTooLarge)
+def request_too_large(_error):
+    return "La carga supera 16 MB. Selecciona menos fotos o imágenes más pequeñas.", 413
 
 SCHEMA = """
 PRAGMA foreign_keys=ON;
@@ -316,18 +376,44 @@ def birds():
     if request.method=="POST":
         if g.user["role"]!="superadmin" and not db().execute("SELECT 1 FROM user_permissions WHERE user_id=? AND permission='birds_edit'",(g.user['id'],)).fetchone(): abort(403)
         f=request.form
+        try:
+            main_uploads = _image_uploads("photo_file", 1)
+            gallery_uploads = _image_uploads("gallery_files", MAX_GALLERY_UPLOADS)
+        except ValueError as error:
+            flash(str(error), "error")
+            return redirect(url_for("birds"))
+        photo = _save_validated_image(main_uploads[0]) if main_uploads else (f.get("photo") or None)
+        gallery = gallery_urls(f.get("gallery"))
+        gallery.extend(_save_validated_image(image) for image in gallery_uploads)
         db().execute("INSERT INTO birds(code,name,species,photo,gallery,sex,age,birth_date,description,characteristics,care,price,availability) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-          (f["code"].strip(),f["name"].strip(),f["species"].strip(),f.get("photo"),f.get("gallery"),f.get("sex"),f.get("age"),f.get("birth_date") or None,f.get("description"),f.get("characteristics"),f.get("care"),float(f.get("price") or 0),f.get("availability","Disponible")))
+          (f["code"].strip(),f["name"].strip(),f["species"].strip(),photo,json.dumps(gallery, ensure_ascii=False),f.get("sex"),f.get("age"),f.get("birth_date") or None,f.get("description"),f.get("characteristics"),f.get("care"),float(f.get("price") or 0),f.get("availability","Disponible")))
         db().commit(); log("Registro de ave"); flash("Ave registrada.","success"); return redirect(url_for("birds"))
-    return render_template("birds.html", birds=db().execute("SELECT * FROM birds ORDER BY id DESC").fetchall(), can_edit=g.user["role"]=="superadmin" or bool(db().execute("SELECT 1 FROM user_permissions WHERE user_id=? AND permission='birds_edit'",(g.user['id'],)).fetchone()))
+    return render_template("birds.html", birds=db().execute("SELECT * FROM birds ORDER BY id DESC").fetchall(), can_edit=g.user["role"]=="superadmin" or bool(db().execute("SELECT 1 FROM user_permissions WHERE user_id=? AND permission='birds_edit'",(g.user['id'],)).fetchone()), gallery_urls=gallery_urls)
+
+@app.get("/uploads/<filename>")
+@permission_required("birds_view")
+def uploaded_image(filename):
+    if Path(filename).name != filename:
+        abort(404)
+    return send_from_directory(UPLOAD_FOLDER, filename)
 
 @app.post("/aves/<int:bird_id>/editar")
 @permission_required("birds_edit")
 def edit_bird(bird_id):
     f=request.form
-    cur=db().execute("UPDATE birds SET name=?,species=?,photo=?,gallery=?,sex=?,age=?,birth_date=?,description=?,characteristics=?,care=?,price=?,availability=? WHERE id=?",
-      (f["name"].strip(),f["species"].strip(),f.get("photo"),f.get("gallery"),f.get("sex"),f.get("age"),f.get("birth_date") or None,f.get("description"),f.get("characteristics"),f.get("care"),float(f.get("price") or 0),f.get("availability","Disponible"),bird_id))
-    if cur.rowcount==0: abort(404)
+    bird = db().execute("SELECT photo,gallery FROM birds WHERE id=?", (bird_id,)).fetchone()
+    if bird is None: abort(404)
+    try:
+        main_uploads = _image_uploads("photo_file", 1)
+        gallery_uploads = _image_uploads("gallery_files", MAX_GALLERY_UPLOADS)
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("birds"))
+    photo = _save_validated_image(main_uploads[0]) if main_uploads else f.get("photo", bird["photo"])
+    gallery = gallery_urls(f.get("gallery", bird["gallery"]))
+    gallery.extend(_save_validated_image(image) for image in gallery_uploads)
+    db().execute("UPDATE birds SET name=?,species=?,photo=?,gallery=?,sex=?,age=?,birth_date=?,description=?,characteristics=?,care=?,price=?,availability=? WHERE id=?",
+      (f["name"].strip(),f["species"].strip(),photo,json.dumps(gallery, ensure_ascii=False),f.get("sex"),f.get("age"),f.get("birth_date") or None,f.get("description"),f.get("characteristics"),f.get("care"),float(f.get("price") or 0),f.get("availability","Disponible"),bird_id))
     db().commit(); log("Edición de ficha de ave"); return redirect(url_for("birds"))
 
 @app.route("/clientes", methods=["GET","POST"])

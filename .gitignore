@@ -4,3 +4,4 @@ __pycache__/
 .env
 .alwaysdata-api-token
 data/*.sqlite3
+data/uploads/
