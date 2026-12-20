@@ -555,3 +555,207 @@ table tr:hover td {
     padding: 15px !important;
   }
 }
+
+.main:not(.guest):not(.public) {
+  padding-top: 24px;
+  padding-bottom: 24px;
+}
+
+.page-head {
+  margin-bottom: 18px;
+}
+
+.cards {
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.cards article,
+.panel {
+  padding: 17px;
+}
+
+.panel h2 {
+  margin-bottom: 12px;
+  font-size: 19px;
+}
+
+.quick {
+  gap: 8px;
+}
+
+.quick a {
+  padding: 9px 12px;
+  font-size: 13px;
+}
+
+.grid-form {
+  gap: 10px;
+}
+
+.grid-form input,
+.grid-form select,
+.grid-form textarea {
+  padding: 9px 10px;
+}
+
+.grid-form > .primary,
+.primary {
+  min-height: 38px;
+  padding: 9px 14px;
+}
+
+.bird-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  gap: 12px;
+}
+
+.bird {
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.bird .bird-cover,
+.bird .bird-placeholder {
+  width: 96px;
+  height: 148px;
+  min-height: 148px;
+}
+
+.bird .bird-details {
+  padding: 12px !important;
+}
+
+.bird .bird-details h2 {
+  font-size: 19px;
+}
+
+.bird .bird-details p {
+  margin: 4px 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.bird-edit {
+  margin-top: 10px;
+  padding-top: 10px;
+}
+
+.bird-edit form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.bird-edit .grid-form label {
+  gap: 4px;
+  font-size: 12px;
+}
+
+.bird-edit .grid-form input,
+.bird-edit .grid-form select,
+.bird-edit .grid-form textarea {
+  padding: 8px;
+  font-size: 13px;
+}
+
+.bird-edit .grid-form textarea {
+  min-height: 62px;
+}
+
+.bird-edit .age-preview {
+  padding: 8px;
+}
+
+.bird-edit .grid-form > .primary {
+  min-width: 0;
+  min-height: 36px;
+  justify-self: start;
+  padding: 7px 11px;
+}
+
+.users-table {
+  min-width: 860px;
+}
+
+.users-table th,
+.users-table td {
+  padding: 8px 9px;
+}
+
+.user-actions {
+  min-width: 220px;
+  gap: 6px;
+}
+
+.user-actions form {
+  gap: 5px;
+}
+
+.user-actions input {
+  padding: 7px 8px;
+}
+
+.user-actions button,
+.button-link {
+  min-height: 35px;
+  padding: 7px 9px;
+}
+
+.account-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 12px;
+  margin: 0 0 16px;
+}
+
+.account-details div {
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.account-details dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.account-details dd {
+  margin: 4px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.recovery-card hr {
+  width: 100%;
+  margin: 5px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.recovery-card .secondary {
+  min-height: 38px;
+  padding: 9px 14px;
+}
+
+.status {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 760px) {
+  .bird-edit form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bird-edit .grid-form > .primary {
+    justify-self: stretch;
+    width: 100%;
+  }
+
+  .page-head .status {
+    display: block;
+    max-width: 48%;
+    font-size: 11px;
+    text-align: right;
+  }
+}

@@ -6,7 +6,7 @@
     <h1>Hola, {{ current_user.first_name }}</h1>
     <p>Resumen del aviario Mr. Black.</p>
   </div>
-  <span class="status">Sistema activo</span>
+  <span class="status">Hora Colombia: {{ colombia_now|colombia_datetime }}</span>
 </header>
 <section class="cards">
   {% if 'birds_view' in allowed %}<article><small>Ejemplares</small><strong>{{ stats.birds }}</strong><a href="{{ url_for('birds') }}">Inventario</a></article>{% endif %}

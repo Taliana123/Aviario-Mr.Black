@@ -21,7 +21,7 @@
     <thead><tr><th>Ave</th><th>Cliente</th><th>Total</th><th>Estado</th><th>Fecha</th></tr></thead>
     <tbody>
       {% for row in rows %}
-      <tr><td>{{ row.bird or '—' }}</td><td>{{ row.client or '—' }}</td><td>{{ row.amount|cop }}</td><td>{{ row.status }}</td><td>{{ row.created_at }}</td></tr>
+      <tr><td>{{ row.bird or '—' }}</td><td>{{ row.client or '—' }}</td><td>{{ row.amount|cop }}</td><td>{{ row.status }}</td><td>{{ row.created_at|colombia_datetime }}</td></tr>
       {% else %}
       <tr><td colspan="5">Sin ventas.</td></tr>
       {% endfor %}

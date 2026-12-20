@@ -22,7 +22,7 @@
     <thead><tr><th>Cliente</th><th>Ave</th><th>Detalle</th><th>Estado</th><th>Fecha</th></tr></thead>
     <tbody>
       {% for row in rows %}
-      <tr><td>{{ row.client or '—' }}</td><td>{{ row.bird or '—' }}</td><td>{{ row.details }}</td><td>{{ row.status }}</td><td>{{ row.created_at }}</td></tr>
+      <tr><td>{{ row.client or '—' }}</td><td>{{ row.bird or '—' }}</td><td>{{ row.details }}</td><td>{{ row.status }}</td><td>{{ row.created_at|colombia_datetime }}</td></tr>
       {% else %}
       <tr><td colspan="5">Sin solicitudes.</td></tr>
       {% endfor %}

@@ -9,7 +9,7 @@
     <thead><tr><th>ID</th><th>Valor (COP)</th><th>Estado</th><th>Fecha</th></tr></thead>
     <tbody>
       {% for sale in sales %}
-      <tr><td>{{ sale.id }}</td><td>{{ sale.amount|cop }}</td><td>{{ sale.status }}</td><td>{{ sale.created_at }}</td></tr>
+      <tr><td>{{ sale.id }}</td><td>{{ sale.amount|cop }}</td><td>{{ sale.status }}</td><td>{{ sale.created_at|colombia_datetime }}</td></tr>
       {% else %}
       <tr><td colspan="4">Sin ventas.</td></tr>
       {% endfor %}
@@ -22,7 +22,7 @@
     <thead><tr><th>Usuario</th><th>Acción</th><th>Fecha</th></tr></thead>
     <tbody>
       {% for entry in activity %}
-      <tr><td>{{ entry.username or 'Cuenta eliminada' }}</td><td>{{ entry.action }}</td><td>{{ entry.created_at }}</td></tr>
+      <tr><td>{{ entry.username or 'Cuenta eliminada' }}</td><td>{{ entry.action }}</td><td>{{ entry.created_at|colombia_datetime }}</td></tr>
       {% endfor %}
     </tbody>
   </table>

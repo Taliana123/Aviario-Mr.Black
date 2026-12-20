@@ -9,11 +9,12 @@ import sqlite3
 import ssl
 import stat
 import time
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from email.message import EmailMessage
 from functools import wraps
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
 from flask import Flask, abort, flash, g, redirect, render_template, request, send_from_directory, session, url_for
@@ -32,7 +33,41 @@ MAX_REQUEST_SIZE = 16 * 1024 * 1024
 EMAIL_CODE_TTL = 15 * 60
 EMAIL_CODE_RESEND_DELAY = 60
 EMAIL_CODE_MAX_ATTEMPTS = 5
+PASSWORD_RESET_TTL = 15 * 60
+PASSWORD_RESET_MAX_ATTEMPTS = 5
+MAX_SUPERADMINS = 3
 MAX_CART_ITEMS = 12
+try:
+    COLOMBIA_TIMEZONE = ZoneInfo("America/Bogota")
+except ZoneInfoNotFoundError:
+    COLOMBIA_TIMEZONE = timezone(timedelta(hours=-5), "COT")
+
+
+def colombia_period(value):
+    hour = value.hour
+    if 5 <= hour < 12:
+        return "Mañana"
+    if 12 <= hour < 19:
+        return "Tarde"
+    return "Noche"
+
+
+def format_colombian_datetime(value):
+    if not value:
+        return "—"
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return str(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    local = parsed.astimezone(COLOMBIA_TIMEZONE)
+    hour = local.hour % 12 or 12
+    period = "a. m." if local.hour < 12 else "p. m."
+    return f"{local:%d/%m/%Y} · {hour}:{local.minute:02d} {period} · {colombia_period(local)}"
 
 def load_secret_key():
     configured=os.environ.get("AVIARIO_SECRET")
@@ -181,9 +216,19 @@ def bird_form_values(form):
 def cop_filter(value):
     return format_cop(value)
 
+@app.template_filter("colombia_datetime")
+def colombia_datetime_filter(value):
+    return format_colombian_datetime(value)
+
 @app.context_processor
 def bird_template_helpers():
-    return {"bird_age": displayed_bird_age, "today_iso": date.today().isoformat()}
+    now = datetime.now(timezone.utc).astimezone(COLOMBIA_TIMEZONE)
+    return {
+        "bird_age": displayed_bird_age,
+        "today_iso": date.today().isoformat(),
+        "colombia_now": now,
+        "colombia_time_period": colombia_period(now),
+    }
 
 @app.errorhandler(RequestEntityTooLarge)
 def request_too_large(_error):
@@ -194,6 +239,7 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, last_name TEXT NOT NULL,
  username TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE, phone TEXT, password_hash TEXT NOT NULL,
  role TEXT NOT NULL CHECK(role IN ('superadmin','usuario')), active INTEGER NOT NULL DEFAULT 1,
+ email_verified INTEGER NOT NULL DEFAULT 0,
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, last_login TEXT);
 CREATE TABLE IF NOT EXISTS user_permissions(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  permission TEXT NOT NULL, PRIMARY KEY(user_id,permission));
@@ -214,6 +260,11 @@ CREATE TABLE IF NOT EXISTS email_verifications(
  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
  code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, last_sent_at INTEGER NOT NULL,
  attempts INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS password_reset_codes(
+ user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, last_sent_at INTEGER NOT NULL,
+ attempts INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS admin_role_lock(lock_id INTEGER PRIMARY KEY CHECK(lock_id=1));
 CREATE TABLE IF NOT EXISTS purchase_orders(
  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
  full_name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL, delivery_method TEXT NOT NULL,
@@ -331,8 +382,24 @@ def connect_database():
         cursorclass=DictCursor,
         autocommit=False,
         connect_timeout=10,
+        init_command="SET time_zone = '+00:00'",
     )
     return MySQLConnection(connection)
+
+def begin_admin_role_change(conn):
+    if DB_ENGINE == "sqlite":
+        conn.execute("BEGIN IMMEDIATE")
+        lock = conn.execute("SELECT lock_id FROM admin_role_lock WHERE lock_id=1").fetchone()
+    else:
+        conn.execute("START TRANSACTION")
+        lock = conn.execute("SELECT lock_id FROM admin_role_lock WHERE lock_id=1 FOR UPDATE").fetchone()
+    if not lock:
+        raise RuntimeError("No se pudo bloquear el límite de administradores.")
+
+def active_superadmin_count(conn):
+    return conn.execute(
+        "SELECT COUNT(*) FROM users WHERE role='superadmin' AND active=1"
+    ).fetchone()[0]
 
 def mysql_schema_statements():
     statements = []
@@ -391,11 +458,23 @@ def verification_code_hash(user_id, code):
     payload = f"{user_id}:{code}".encode("utf-8")
     return hmac.new(secret, payload, hashlib.sha256).hexdigest()
 
+def password_reset_code_hash(user_id, code):
+    secret = str(app.config["SECRET_KEY"]).encode("utf-8")
+    payload = f"password-reset:{user_id}:{code}".encode("utf-8")
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+
 def send_verification_email(email, code):
     send_email(
         email,
         "Verifica tu correo · Aviario Mr. Black",
         f"Tu código de verificación es {code}. Vence en 15 minutos. Si no solicitaste esta cuenta, ignora este mensaje.",
+    )
+
+def send_password_reset_email(email, code):
+    send_email(
+        email,
+        "Recupera tu contraseña · Aviario Mr. Black",
+        f"Tu código para cambiar la contraseña es {code}. Vence en 15 minutos. Si no solicitaste este cambio, ignora este mensaje.",
     )
 
 def send_order_payment_email(order, items):
@@ -436,12 +515,20 @@ def init_db():
         if DB_ENGINE == "mysql":
             for statement in mysql_schema_statements():
                 conn.execute(statement)
+            user_columns = conn.execute("SHOW COLUMNS FROM users LIKE 'email_verified'").fetchone()
+            if not user_columns:
+                conn.execute("ALTER TABLE users ADD COLUMN email_verified TINYINT(1) NOT NULL DEFAULT 0 AFTER active")
+            conn.execute("INSERT IGNORE INTO admin_role_lock(lock_id) VALUES(1)")
         else:
             conn.executescript(SCHEMA)
             # Migración aditiva: conserva filas y datos si ya existía un esquema previo.
             bird_columns={row[1] for row in conn.execute("PRAGMA table_info(birds)")}
             if "gallery" not in bird_columns:
                 conn.execute("ALTER TABLE birds ADD COLUMN gallery TEXT")
+            user_columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+            if "email_verified" not in user_columns:
+                conn.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
+            conn.execute("INSERT OR IGNORE INTO admin_role_lock(lock_id) VALUES(1)")
         conn.commit()
     finally:
         conn.close()
@@ -453,12 +540,10 @@ def init_db_command():
 
 @app.cli.command("create-superadmin")
 def create_superadmin():
-    """Crea el primer superadministrador solo desde la consola del servidor."""
+    """Crea un superadministrador solo desde la consola del servidor, máximo tres activos."""
     import getpass
     init_db()
     conn = connect_database()
-    if conn.execute("SELECT 1 FROM users WHERE role='superadmin' LIMIT 1").fetchone():
-        print("Ya existe un superadministrador."); conn.close(); return
     first = input("Nombres: ").strip(); last = input("Apellidos: ").strip()
     username = input("Usuario: ").strip(); email = input("Correo: ").strip().lower()
     if not valid_email(email):
@@ -468,9 +553,19 @@ def create_superadmin():
     if not valid_password(password):
         conn.close()
         raise SystemExit("La contraseña debe tener entre 10 y 20 caracteres: letras y números, sin guiones ni símbolos.")
-    conn.execute("INSERT INTO users(first_name,last_name,username,email,password_hash,role) VALUES(?,?,?,?,?,'superadmin')",
-                 (first,last,username,email,generate_password_hash(password)))
-    conn.commit(); conn.close(); print("Superadministrador creado.")
+    try:
+        begin_admin_role_change(conn)
+        if active_superadmin_count(conn) >= MAX_SUPERADMINS:
+            raise SystemExit(f"Ya existen {MAX_SUPERADMINS} superadministradores activos.")
+        conn.execute(
+            "INSERT INTO users(first_name,last_name,username,email,password_hash,role) "
+            "VALUES(?,?,?,?,?,'superadmin')",
+            (first, last, username, email, generate_password_hash(password)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    print("Superadministrador creado.")
 
 @app.before_request
 def csrf_check():
@@ -511,7 +606,11 @@ def permission_required(permission):
     return decorate
 
 def log(action):
-    db().execute("INSERT INTO activity_log(user_id,action) VALUES(?,?)", (g.user["id"] if g.user else None, action)); db().commit()
+    log_activity(g.user["id"] if g.user else None, action)
+
+def log_activity(user_id, action):
+    db().execute("INSERT INTO activity_log(user_id,action) VALUES(?,?)", (user_id, action))
+    db().commit()
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
@@ -617,11 +716,13 @@ def verify_email():
     next_url = safe_local_next(request.values.get("next") or request.args.get("next"))
     if request.method == "POST":
         code = request.form.get("code", "").strip()
-        if not valid_customer_email(email) or not re.fullmatch(r"\d{6}", code):
+        if not valid_email(email) or not re.fullmatch(r"\d{6}", code):
             flash("El correo o el código no son válidos.", "error")
         else:
             conn = db()
-            user = conn.execute("SELECT * FROM users WHERE email=? AND active=0", (email,)).fetchone()
+            user = conn.execute(
+                "SELECT * FROM users WHERE email=? AND (active=0 OR email_verified=0)", (email,)
+            ).fetchone()
             verification = conn.execute(
                 "SELECT * FROM email_verifications WHERE user_id=?", (user["id"],)
             ).fetchone() if user else None
@@ -642,15 +743,21 @@ def verify_email():
                 conn.commit()
                 flash("El código es incorrecto.", "error")
             else:
-                conn.execute("UPDATE users SET active=1,last_login=CURRENT_TIMESTAMP WHERE id=?", (user["id"],))
+                conn.execute(
+                    "UPDATE users SET active=1,email_verified=1,last_login=CURRENT_TIMESTAMP WHERE id=?",
+                    (user["id"],),
+                )
                 conn.execute("DELETE FROM email_verifications WHERE user_id=?", (user["id"],))
                 conn.commit()
+                cart_bird_ids = session.get("cart_bird_ids", [])
+                session.clear()
+                session["cart_bird_ids"] = cart_bird_ids if isinstance(cart_bird_ids, list) else []
                 session["user_id"] = user["id"]
                 session["csrf_token"] = secrets.token_urlsafe(32)
                 session.setdefault("cart_bird_ids", [])
                 g.user = conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
                 log("Verificación de correo e inicio de sesión")
-                flash("Correo verificado. Ya puedes comprar en el catálogo.", "success")
+                flash("Correo verificado.", "success")
                 return redirect(next_url or url_for("catalog"))
     return render_template("verify_email.html", email=email, next_url=next_url)
 
@@ -658,19 +765,21 @@ def verify_email():
 def resend_verification_code():
     email = request.form.get("email", "").strip().lower()
     next_url = safe_local_next(request.form.get("next"))
-    if not valid_customer_email(email):
+    if not valid_email(email):
         flash("Si hay una cuenta pendiente, recibirás un código cuando los datos sean válidos.", "success")
         return redirect(url_for("verify_email", next=next_url))
     conn = db()
-    user = conn.execute("SELECT * FROM users WHERE email=? AND active=0", (email,)).fetchone()
+    user = conn.execute(
+        "SELECT * FROM users WHERE email=? AND (active=0 OR email_verified=0)", (email,)
+    ).fetchone()
     verification = conn.execute(
         "SELECT * FROM email_verifications WHERE user_id=?", (user["id"],)
     ).fetchone() if user else None
-    if not user or not verification:
+    if not user:
         flash("Si hay una cuenta pendiente, recibirás un código cuando los datos sean válidos.", "success")
         return redirect(url_for("verify_email", next=next_url))
     now = int(time.time())
-    if now - verification["last_sent_at"] < EMAIL_CODE_RESEND_DELAY:
+    if verification and now - verification["last_sent_at"] < EMAIL_CODE_RESEND_DELAY:
         flash("Espera un minuto antes de solicitar otro código.", "error")
         return redirect(url_for("verify_email", email=email, next=next_url))
     code = f"{secrets.randbelow(1_000_000):06d}"
@@ -684,13 +793,176 @@ def resend_verification_code():
         app.logger.warning("No se pudo reenviar el código: %s", type(error).__name__)
         flash("No se pudo enviar el código. Intenta de nuevo más tarde.", "error")
         return redirect(url_for("verify_email", email=email, next=next_url))
-    conn.execute(
-        "UPDATE email_verifications SET code_hash=?,expires_at=?,last_sent_at=?,attempts=0 WHERE user_id=?",
-        (verification_code_hash(user["id"], code), now + EMAIL_CODE_TTL, now, user["id"]),
-    )
+    if verification:
+        conn.execute(
+            "UPDATE email_verifications SET code_hash=?,expires_at=?,last_sent_at=?,attempts=0 WHERE user_id=?",
+            (verification_code_hash(user["id"], code), now + EMAIL_CODE_TTL, now, user["id"]),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO email_verifications(user_id,code_hash,expires_at,last_sent_at) VALUES(?,?,?,?)",
+            (user["id"], verification_code_hash(user["id"], code), now + EMAIL_CODE_TTL, now),
+        )
     conn.commit()
     flash("Te enviamos un nuevo código. Revisa tu correo.", "success")
     return redirect(url_for("verify_email", email=email, next=next_url))
+
+@app.route("/mi-cuenta", methods=["GET", "POST"])
+@login_required
+def account_settings():
+    conn = db()
+    user = conn.execute("SELECT * FROM users WHERE id=?", (g.user["id"],)).fetchone()
+    if request.method == "POST":
+        if user["email_verified"]:
+            flash("Tu correo ya está verificado.", "success")
+        else:
+            now = int(time.time())
+            verification = conn.execute(
+                "SELECT * FROM email_verifications WHERE user_id=?", (user["id"],)
+            ).fetchone()
+            if verification and now - verification["last_sent_at"] < EMAIL_CODE_RESEND_DELAY:
+                flash("Espera un minuto antes de solicitar otro código.", "error")
+            else:
+                code = f"{secrets.randbelow(1_000_000):06d}"
+                try:
+                    smtp_settings()
+                    send_verification_email(user["email"], code)
+                except RuntimeError as error:
+                    flash(str(error), "error")
+                except (OSError, smtplib.SMTPException) as error:
+                    app.logger.warning("No se pudo enviar la verificación de cuenta: %s", type(error).__name__)
+                    flash("No se pudo enviar el código. Intenta de nuevo más tarde.", "error")
+                else:
+                    values = (
+                        verification_code_hash(user["id"], code),
+                        now + EMAIL_CODE_TTL,
+                        now,
+                        user["id"],
+                    )
+                    if verification:
+                        conn.execute(
+                            "UPDATE email_verifications SET code_hash=?,expires_at=?,last_sent_at=?,attempts=0 "
+                            "WHERE user_id=?",
+                            values,
+                        )
+                    else:
+                        conn.execute(
+                            "INSERT INTO email_verifications(user_id,code_hash,expires_at,last_sent_at) "
+                            "VALUES(?,?,?,?)",
+                            (user["id"], *values[:3]),
+                        )
+                    conn.commit()
+                    log("Solicitud de verificación de correo")
+                    flash("Te enviamos un código. Revisa tu correo.", "success")
+                    return redirect(url_for("verify_email", email=user["email"], next="/mi-cuenta"))
+    return render_template("account.html", user=user)
+
+@app.route("/recuperar", methods=["GET", "POST"])
+def forgot_password():
+    email = request.values.get("email", "").strip().lower()
+    if request.method == "POST":
+        action = request.form.get("action", "request")
+        email = request.form.get("email", "").strip().lower()
+        conn = db()
+        if action == "request":
+            if not valid_email(email):
+                flash("Ingresa un correo electrónico válido.", "error")
+            else:
+                try:
+                    smtp_settings()
+                except RuntimeError as error:
+                    flash(str(error), "error")
+                else:
+                    user = conn.execute(
+                        "SELECT * FROM users WHERE email=? AND active=1", (email,)
+                    ).fetchone()
+                    if user:
+                        now = int(time.time())
+                        reset = conn.execute(
+                            "SELECT * FROM password_reset_codes WHERE user_id=?", (user["id"],)
+                        ).fetchone()
+                        if not reset or now - reset["last_sent_at"] >= EMAIL_CODE_RESEND_DELAY:
+                            code = f"{secrets.randbelow(1_000_000):06d}"
+                            try:
+                                send_password_reset_email(email, code)
+                            except (OSError, smtplib.SMTPException, RuntimeError) as error:
+                                app.logger.warning(
+                                    "No se pudo enviar el código de recuperación: %s",
+                                    type(error).__name__,
+                                )
+                                flash("No se pudo enviar el código. Intenta de nuevo más tarde.", "error")
+                                return redirect(url_for("forgot_password", email=email))
+                            values = (
+                                password_reset_code_hash(user["id"], code),
+                                now + PASSWORD_RESET_TTL,
+                                now,
+                                user["id"],
+                            )
+                            if reset:
+                                conn.execute(
+                                    "UPDATE password_reset_codes SET code_hash=?,expires_at=?,last_sent_at=?,attempts=0 "
+                                    "WHERE user_id=?",
+                                    values,
+                                )
+                            else:
+                                conn.execute(
+                                    "INSERT INTO password_reset_codes(user_id,code_hash,expires_at,last_sent_at) "
+                                    "VALUES(?,?,?,?)",
+                                    (user["id"], *values[:3]),
+                                )
+                            conn.commit()
+                    flash(
+                        "Si existe una cuenta activa con ese correo, recibirás un código de recuperación.",
+                        "success",
+                    )
+            return redirect(url_for("forgot_password", email=email))
+        if action == "reset":
+            code = request.form.get("code", "").strip()
+            password = request.form.get("password", "")
+            if not valid_email(email) or not re.fullmatch(r"\d{6}", code):
+                flash("El correo o el código no son válidos.", "error")
+            elif not valid_password(password):
+                flash("La contraseña debe tener entre 10 y 20 caracteres: letras y números, sin símbolos.", "error")
+            else:
+                user = conn.execute(
+                    "SELECT * FROM users WHERE email=? AND active=1", (email,)
+                ).fetchone()
+                reset = conn.execute(
+                    "SELECT * FROM password_reset_codes WHERE user_id=?", (user["id"],)
+                ).fetchone() if user else None
+                now = int(time.time())
+                if not user or not reset:
+                    flash("El correo o el código no son válidos o ya vencieron.", "error")
+                elif now > reset["expires_at"]:
+                    conn.execute("DELETE FROM password_reset_codes WHERE user_id=?", (user["id"],))
+                    conn.commit()
+                    flash("El código venció. Solicita uno nuevo.", "error")
+                elif reset["attempts"] >= PASSWORD_RESET_MAX_ATTEMPTS:
+                    conn.execute("DELETE FROM password_reset_codes WHERE user_id=?", (user["id"],))
+                    conn.commit()
+                    flash("Se agotaron los intentos. Solicita un código nuevo.", "error")
+                elif not hmac.compare_digest(
+                    reset["code_hash"], password_reset_code_hash(user["id"], code)
+                ):
+                    conn.execute(
+                        "UPDATE password_reset_codes SET attempts=attempts+1 WHERE user_id=?",
+                        (user["id"],),
+                    )
+                    conn.commit()
+                    flash("El correo o el código no son válidos o ya vencieron.", "error")
+                else:
+                    conn.execute(
+                        "UPDATE users SET password_hash=?,email_verified=1 WHERE id=?",
+                        (generate_password_hash(password), user["id"]),
+                    )
+                    conn.execute("DELETE FROM password_reset_codes WHERE user_id=?", (user["id"],))
+                    conn.commit()
+                    log_activity(user["id"], "Restablecimiento de contraseña")
+                    flash("Contraseña actualizada. Ya puedes iniciar sesión.", "success")
+                    return redirect(url_for("login"))
+            return redirect(url_for("forgot_password", email=email))
+        abort(400, "Acción de recuperación no válida.")
+    return render_template("forgot_password.html", email=email)
 
 @app.post("/logout")
 @login_required
@@ -1040,11 +1312,24 @@ def users():
         password=f.get("password","")
         if not valid_email(email): flash("Ingresa un correo electrónico válido.","error"); return redirect(url_for("users"))
         if not valid_password(password): flash("La contraseña debe tener entre 10 y 20 caracteres: letras y números, sin guiones ni símbolos.","error"); return redirect(url_for("users"))
+        if role == "superadmin":
+            begin_admin_role_change(conn)
+            if active_superadmin_count(conn) >= MAX_SUPERADMINS:
+                conn.rollback()
+                flash(f"Solo puede haber {MAX_SUPERADMINS} superadministradores activos.", "error")
+                return redirect(url_for("users"))
         cur=conn.execute("INSERT INTO users(first_name,last_name,username,email,phone,password_hash,role) VALUES(?,?,?,?,?,?,?)",(f["first_name"].strip(),f["last_name"].strip(),f["username"].strip(),email,f.get("phone"),generate_password_hash(password),role))
         for p in request.form.getlist("permissions"):
             if p in PERMISSIONS: conn.execute("INSERT OR IGNORE INTO user_permissions(user_id,permission) VALUES(?,?)",(cur.lastrowid,p))
         conn.commit(); log("Creación de usuario"); return redirect(url_for("users"))
-    return render_template("users.html",users=conn.execute("SELECT * FROM users ORDER BY id").fetchall(),permissions=sorted(PERMISSIONS))
+    return render_template(
+        "users.html",
+        users=conn.execute("SELECT * FROM users ORDER BY id").fetchall(),
+        permissions=sorted(PERMISSIONS),
+        admin_count=active_superadmin_count(conn),
+        max_admins=MAX_SUPERADMINS,
+        can_assign_admin=g.user["role"] == "superadmin",
+    )
 
 @app.post("/usuarios/<int:user_id>/estado")
 @permission_required("users_manage")
@@ -1052,6 +1337,13 @@ def user_state(user_id):
     if user_id==g.user["id"]: abort(400,"No puedes desactivar tu propia cuenta.")
     conn=db(); u=conn.execute("SELECT * FROM users WHERE id=?",(user_id,)).fetchone()
     if not u: abort(404)
+    if u["role"] == "superadmin" and g.user["role"] != "superadmin": abort(403)
+    if u["role"] == "superadmin":
+        begin_admin_role_change(conn)
+        if not u["active"] and active_superadmin_count(conn) >= MAX_SUPERADMINS:
+            conn.rollback()
+            flash(f"Ya hay {MAX_SUPERADMINS} superadministradores activos; no se puede activar otra cuenta.", "error")
+            return redirect(url_for("users"))
     conn.execute("UPDATE users SET active=? WHERE id=?",(0 if u["active"] else 1,user_id)); conn.commit(); log("Cambio de estado de usuario"); return redirect(url_for("users"))
 
 @app.route("/usuarios/<int:user_id>/editar", methods=["GET","POST"])
@@ -1059,28 +1351,65 @@ def user_state(user_id):
 def edit_user(user_id):
     conn=db(); target=conn.execute("SELECT * FROM users WHERE id=?",(user_id,)).fetchone()
     if not target: abort(404)
+    if target["role"] == "superadmin" and g.user["role"] != "superadmin": abort(403)
     if request.method=="POST":
         role=request.form.get("role")
         if role not in {"usuario","superadmin"}: abort(400)
+        if (role == "superadmin" or target["role"] == "superadmin") and g.user["role"] != "superadmin":
+            abort(403)
         if target["id"]==g.user["id"] and role!=g.user["role"]: abort(403,"No puedes cambiar tu propio rol.")
         email=request.form.get("email","").strip().lower()
         if not valid_email(email): flash("Ingresa un correo electrónico válido.","error"); return redirect(url_for("edit_user",user_id=user_id))
-        conn.execute("UPDATE users SET first_name=?,last_name=?,username=?,email=?,phone=?,role=? WHERE id=?",(request.form["first_name"].strip(),request.form["last_name"].strip(),request.form["username"].strip(),email,request.form.get("phone"),role,user_id))
+        if role == "superadmin":
+            begin_admin_role_change(conn)
+            target = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+            if not target: abort(404)
+            if target["active"] and target["role"] != "superadmin" and active_superadmin_count(conn) >= MAX_SUPERADMINS:
+                conn.rollback()
+                flash(f"Solo puede haber {MAX_SUPERADMINS} superadministradores activos.", "error")
+                return redirect(url_for("edit_user", user_id=user_id))
+        email_changed = email != target["email"]
+        conn.execute(
+            "UPDATE users SET first_name=?,last_name=?,username=?,email=?,phone=?,role=?,email_verified=? WHERE id=?",
+            (
+                request.form["first_name"].strip(),
+                request.form["last_name"].strip(),
+                request.form["username"].strip(),
+                email,
+                request.form.get("phone"),
+                role,
+                0 if email_changed else target["email_verified"],
+                user_id,
+            ),
+        )
+        if email_changed:
+            conn.execute("DELETE FROM email_verifications WHERE user_id=?", (user_id,))
+            conn.execute("DELETE FROM password_reset_codes WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM user_permissions WHERE user_id=?",(user_id,))
         for p in request.form.getlist("permissions"):
             if p in PERMISSIONS: conn.execute("INSERT OR IGNORE INTO user_permissions(user_id,permission) VALUES(?,?)",(user_id,p))
         conn.commit(); log("Edición de usuario y permisos"); return redirect(url_for("users"))
     selected={r[0] for r in conn.execute("SELECT permission FROM user_permissions WHERE user_id=?",(user_id,)).fetchall()}
-    return render_template("edit_user.html", target=target, permissions=sorted(PERMISSIONS), selected=selected)
+    return render_template(
+        "edit_user.html",
+        target=target,
+        permissions=sorted(PERMISSIONS),
+        selected=selected,
+        admin_count=active_superadmin_count(conn),
+        max_admins=MAX_SUPERADMINS,
+        can_assign_admin=g.user["role"] == "superadmin",
+    )
 
 @app.post("/usuarios/<int:user_id>/restablecer")
 @permission_required("users_manage")
 def reset_user_password(user_id):
     password=request.form.get("password","")
     if not valid_password(password): abort(400,"La contraseña debe tener entre 10 y 20 caracteres: letras y números, sin guiones ni símbolos.")
-    cur=db().execute("UPDATE users SET password_hash=? WHERE id=?",(generate_password_hash(password),user_id))
+    conn = db()
+    cur=conn.execute("UPDATE users SET password_hash=? WHERE id=?",(generate_password_hash(password),user_id))
     if cur.rowcount==0: abort(404)
-    db().commit(); log("Restablecimiento de contraseña de usuario"); flash("Contraseña restablecida.","success"); return redirect(url_for("users"))
+    conn.execute("DELETE FROM password_reset_codes WHERE user_id=?", (user_id,))
+    conn.commit(); log("Restablecimiento de contraseña de usuario"); flash("Contraseña restablecida.","success"); return redirect(url_for("users"))
 
 @app.route("/reportes")
 @permission_required("reports_view")

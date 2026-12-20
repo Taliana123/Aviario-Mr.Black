@@ -9,7 +9,7 @@
   {% for order in orders %}
   <article class="panel order-card">
     <header>
-      <div><small>Pedido #{{ order.id }} · {{ order.created_at }}</small><h2>{{ order.status }}</h2></div>
+      <div><small>Pedido #{{ order.id }} · {{ order.created_at|colombia_datetime }}</small><h2>{{ order.status }}</h2></div>
       <strong>{{ order.total|cop }}</strong>
     </header>
     <ul class="checkout-items">

@@ -172,6 +172,133 @@ class AuthValidationTests(unittest.TestCase):
         self.assertEqual(user[0], "persona+aviario@example.org")
         self.assertTrue(aviario.check_password_hash(user[1], "Password1234"))
 
+    def test_only_three_superadmins_can_be_active_or_promoted(self):
+        for index in (2, 3):
+            response = self.client.post(
+                "/usuarios",
+                data={
+                    "csrf_token": "test-csrf",
+                    "first_name": "Admin",
+                    "last_name": str(index),
+                    "username": f"admin{index}",
+                    "email": f"admin{index}@example.com",
+                    "password": "Password1234",
+                    "role": "superadmin",
+                },
+            )
+            self.assertEqual(response.status_code, 302)
+
+        rejected = self.client.post(
+            "/usuarios",
+            data={
+                "csrf_token": "test-csrf",
+                "first_name": "Admin",
+                "last_name": "Four",
+                "username": "admin4",
+                "email": "admin4@example.com",
+                "password": "Password1234",
+                "role": "superadmin",
+            },
+        )
+        self.assertEqual(rejected.status_code, 302)
+
+        conn = sqlite3.connect(self.db_path)
+        count = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE role='superadmin' AND active=1"
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO users(first_name,last_name,username,email,password_hash,role) "
+            "VALUES('Pending','Admin','pending-admin','pending@example.com','hash','usuario')"
+        )
+        pending_id = conn.execute("SELECT id FROM users WHERE username='pending-admin'").fetchone()[0]
+        conn.execute(
+            "INSERT INTO users(first_name,last_name,username,email,password_hash,role,active) "
+            "VALUES('Inactive','Admin','inactive-admin','inactive@example.com','hash','superadmin',0)"
+        )
+        inactive_id = conn.execute("SELECT id FROM users WHERE username='inactive-admin'").fetchone()[0]
+        conn.commit()
+        conn.close()
+        self.assertEqual(count, 3)
+
+        promoted = self.client.post(
+            f"/usuarios/{pending_id}/editar",
+            data={
+                "csrf_token": "test-csrf",
+                "first_name": "Pending",
+                "last_name": "Admin",
+                "username": "pending-admin",
+                "email": "pending@example.com",
+                "role": "superadmin",
+            },
+        )
+        self.assertEqual(promoted.status_code, 302)
+
+        reactivated = self.client.post(
+            f"/usuarios/{inactive_id}/estado",
+            data={"csrf_token": "test-csrf"},
+        )
+        self.assertEqual(reactivated.status_code, 302)
+        conn = sqlite3.connect(self.db_path)
+        self.assertEqual(
+            conn.execute(
+                "SELECT role,active FROM users WHERE id=?", (pending_id,)
+            ).fetchone(),
+            ("usuario", 1),
+        )
+        self.assertEqual(
+            conn.execute("SELECT active FROM users WHERE id=?", (inactive_id,)).fetchone()[0],
+            0,
+        )
+        conn.close()
+
+    def test_colombian_timestamp_includes_local_time_and_period(self):
+        self.assertEqual(
+            aviario.format_colombian_datetime("2026-04-15T03:30:00Z"),
+            "14/04/2026 · 10:30 p. m. · Noche",
+        )
+        self.assertEqual(
+            aviario.format_colombian_datetime("2026-04-15T13:00:00Z"),
+            "15/04/2026 · 8:00 a. m. · Mañana",
+        )
+
+    def test_existing_active_accounts_are_not_marked_email_verified_by_migration(self):
+        legacy_path = Path(self.temp_dir.name) / "legacy.sqlite3"
+        conn = sqlite3.connect(legacy_path)
+        conn.execute(
+            "CREATE TABLE users("
+            "id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, last_name TEXT NOT NULL, "
+            "username TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE, phone TEXT, "
+            "password_hash TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, "
+            "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, last_login TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO users(first_name,last_name,username,email,password_hash,role,active) "
+            "VALUES('Legacy','Account','legacy','legacy@example.com','hash','superadmin',1)"
+        )
+        conn.commit()
+        conn.close()
+
+        with patch.object(aviario, "DB_PATH", legacy_path):
+            aviario.init_db()
+
+        conn = sqlite3.connect(legacy_path)
+        account = conn.execute(
+            "SELECT active,email_verified FROM users WHERE username='legacy'"
+        ).fetchone()
+        conn.close()
+        self.assertEqual(account, (1, 0))
+
+    def test_dashboard_accounts_and_activity_pages_render_colombian_time(self):
+        dashboard = self.client.get("/")
+        users = self.client.get("/usuarios")
+        reports = self.client.get("/reportes")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn("Hora Colombia:", dashboard.get_data(as_text=True))
+        self.assertEqual(users.status_code, 200)
+        self.assertIn("Administradores activos: 1/3", users.get_data(as_text=True))
+        self.assertIn("Superadministrador", users.get_data(as_text=True))
+        self.assertEqual(reports.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

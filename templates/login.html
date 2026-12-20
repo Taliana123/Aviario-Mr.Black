@@ -19,6 +19,7 @@
     </label>
     <button class="primary">Ingresar</button>
   </form>
+  <p class="auth-links"><a href="{{ url_for('forgot_password') }}">¿Olvidaste tu contraseña?</a></p>
   <p class="auth-links">¿Aún no tienes cuenta? <a href="{{ url_for('register', next=next_url) }}">Crear cuenta</a></p>
   <p class="auth-links"><a href="{{ url_for('catalog') }}">Ver catálogo sin iniciar sesión</a></p>
 </section>

@@ -15,6 +15,7 @@
   <a class="brand" href="{{ url_for('dashboard') }}"><span>MB</span><strong>AVIARIO<br>MR. BLACK</strong></a>
   <div class="user">{{ current_user.first_name }} {{ current_user.last_name }}<small>{{ 'Superadministrador' if current_user.role=='superadmin' else 'Usuario' }}</small></div>
   <nav>
+    <a href="{{ url_for('account_settings') }}">Mi cuenta</a>
     <a href="{{ url_for('dashboard') }}">Inicio</a>
     <a href="{{ url_for('catalog') }}">Catálogo</a>
     <a href="{{ url_for('cart') }}">Carrito ({{ session.get('cart_bird_ids', [])|length }})</a>
@@ -30,7 +31,7 @@
   <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="logout">Cerrar sesión</button></form>
 </aside>
 {% endif %}
-<main class="main{% if not current_user %} public{% endif %}{% if request.endpoint in ['login','register','verify_email'] %} guest{% endif %}">
+<main class="main{% if not current_user %} public{% endif %}{% if request.endpoint in ['login','register','verify_email','forgot_password'] %} guest{% endif %}">
   {% with messages=get_flashed_messages(with_categories=true) %}
     {% for category,message in messages %}<div class="notice {{ category }}">{{ message }}</div>{% endfor %}
   {% endwith %}

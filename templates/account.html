@@ -1,0 +1,25 @@
+{% extends 'base.html' %}
+{% block title %}Mi cuenta · Aviario Mr. Black{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">CUENTA Y SEGURIDAD</p>
+    <h1>Mi cuenta</h1>
+    <p>Consulta el estado de tu correo y protege el acceso a tu cuenta.</p>
+  </div>
+</header>
+<section class="panel account-panel">
+  <dl class="account-details">
+    <div><dt>Nombre</dt><dd>{{ user.first_name }} {{ user.last_name }}</dd></div>
+    <div><dt>Correo</dt><dd>{{ user.email }}</dd></div>
+    <div><dt>Estado del correo</dt><dd><span class="state-pill {{ 'is-active' if user.email_verified else 'is-inactive' }}">{{ 'Verificado' if user.email_verified else 'Pendiente de verificación' }}</span></dd></div>
+  </dl>
+  {% if not user.email_verified %}
+  <p>Te enviaremos un código de seis dígitos. Al confirmarlo, quedará registrado que tienes acceso a este correo.</p>
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="primary">Enviar código de verificación</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

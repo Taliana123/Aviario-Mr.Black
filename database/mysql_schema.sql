@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash VARCHAR(255) NOT NULL,
     role ENUM('superadmin', 'usuario') NOT NULL,
     active TINYINT(1) NOT NULL DEFAULT 1,
+    email_verified TINYINT(1) NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_login DATETIME NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -96,6 +97,21 @@ CREATE TABLE IF NOT EXISTS email_verifications (
     attempts INT NOT NULL DEFAULT 0,
     CONSTRAINT fk_email_verifications_user
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS password_reset_codes (
+    user_id BIGINT PRIMARY KEY,
+    code_hash CHAR(64) NOT NULL,
+    expires_at BIGINT NOT NULL,
+    last_sent_at BIGINT NOT NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    CONSTRAINT fk_password_reset_codes_user
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS admin_role_lock (
+    lock_id TINYINT PRIMARY KEY,
+    CONSTRAINT chk_admin_role_lock_id CHECK (lock_id = 1)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS purchase_orders (
