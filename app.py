@@ -1,4 +1,5 @@
 import hashlib
+import html
 import hmac
 import json
 import os
@@ -14,10 +15,11 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from email.message import EmailMessage
 from functools import wraps
 from pathlib import Path
+from urllib import error as urlerror, parse as urlparse, request as urlrequest
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
-from flask import Flask, abort, flash, g, redirect, render_template, request, send_from_directory, session, url_for
+from flask import Flask, Response, abort, flash, g, redirect, render_template, request, send_from_directory, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.exceptions import RequestEntityTooLarge
 
@@ -26,6 +28,7 @@ load_dotenv(BASE / ".env")
 DB_PATH = Path(os.environ.get("AVIARIO_DB", BASE / "data" / "aviario.sqlite3"))
 DB_ENGINE = os.environ.get("AVIARIO_DB_ENGINE", "sqlite").strip().lower()
 MYSQL_SCHEMA_PATH = BASE / "database" / "mysql_schema.sql"
+POSTGRES_SCHEMA_PATH = BASE / "database" / "postgres_schema.sql"
 UPLOAD_FOLDER = DB_PATH.parent / "uploads"
 MAX_IMAGE_SIZE = 8 * 1024 * 1024
 MAX_GALLERY_UPLOADS = 6
@@ -121,14 +124,67 @@ def _image_uploads(field_name, max_files):
 
 def _save_validated_image(validated_image):
     extension, data = validated_image
-    UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
     filename = f"{secrets.token_hex(16)}{extension}"
+    storage = supabase_storage_config()
+    if storage:
+        _supabase_storage_request(storage, "POST", filename, data, extension)
+        return url_for("uploaded_image", filename=filename)
+
+    UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
     target = UPLOAD_FOLDER / filename
     temporary = UPLOAD_FOLDER / f".{filename}.tmp"
     with temporary.open("xb") as image_file:
         image_file.write(data)
     os.replace(temporary, target)
     return url_for("uploaded_image", filename=filename)
+
+class ImageStorageError(RuntimeError):
+    def __init__(self, message, status_code=503):
+        super().__init__(message)
+        self.status_code = status_code
+
+def supabase_storage_config():
+    project_url = os.environ.get("AVIARIO_SUPABASE_URL", "").strip().rstrip("/")
+    storage_key = os.environ.get("AVIARIO_SUPABASE_STORAGE_KEY", "").strip()
+    if not project_url and not storage_key:
+        return None
+    parsed_url = urlparse.urlsplit(project_url)
+    if not storage_key or parsed_url.scheme != "https" or not parsed_url.netloc:
+        raise ImageStorageError("El almacenamiento remoto de imágenes no está configurado correctamente.")
+    bucket = os.environ.get("AVIARIO_SUPABASE_BUCKET", "aviario-images").strip()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", bucket):
+        raise ImageStorageError("El nombre del contenedor de imágenes no es válido.")
+    return project_url, storage_key, bucket
+
+def _supabase_storage_request(storage, method, filename, data=None, extension=None):
+    project_url, storage_key, bucket = storage
+    object_name = urlparse.quote(filename, safe="")
+    bucket_name = urlparse.quote(bucket, safe="")
+    url = f"{project_url}/storage/v1/object/{bucket_name}/{object_name}"
+    headers = {
+        "apikey": storage_key,
+        "Authorization": f"Bearer {storage_key}",
+    }
+    if method == "POST":
+        mime_type = {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".webp": "image/webp",
+        }[extension]
+        headers["Content-Type"] = mime_type
+        headers["x-upsert"] = "false"
+    storage_request = urlrequest.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urlrequest.urlopen(storage_request, timeout=20) as response:
+            return response.read()
+    except urlerror.HTTPError as error:
+        app.logger.warning("Supabase Storage respondió HTTP %s.", error.code)
+        status_code = 404 if method == "GET" and error.code == 404 else 503
+        raise ImageStorageError("No se pudo acceder a la imagen almacenada.", status_code) from error
+    except (urlerror.URLError, TimeoutError) as error:
+        app.logger.warning("Falló la conexión con Supabase Storage (%s).", type(error).__name__)
+        raise ImageStorageError("No se pudo conectar al almacenamiento de imágenes.") from error
 
 def gallery_urls(value):
     if not value:
@@ -234,6 +290,10 @@ def bird_template_helpers():
 def request_too_large(_error):
     return "La carga supera 16 MB. Selecciona menos fotos o imágenes más pequeñas.", 413
 
+@app.errorhandler(ImageStorageError)
+def image_storage_error(error):
+    return str(error), error.status_code
+
 SCHEMA = """
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, last_name TEXT NOT NULL,
@@ -275,6 +335,83 @@ CREATE TABLE IF NOT EXISTS purchase_order_items(
  bird_id INTEGER REFERENCES birds(id) ON DELETE SET NULL, bird_code TEXT NOT NULL,
  species TEXT NOT NULL, unit_price REAL NOT NULL, PRIMARY KEY(order_id,bird_code));
 """
+
+class PostgreSQLCursor:
+    ID_TABLES = {"users", "birds", "clients", "purchase_orders"}
+
+    def __init__(self, cursor):
+        self._cursor = cursor
+        self._rowcount = -1
+        self._lastrowid = None
+        self._closed = False
+
+    @property
+    def rowcount(self):
+        return self._rowcount
+
+    @property
+    def lastrowid(self):
+        return self._lastrowid
+
+    def execute(self, query, parameters=()):
+        ignored_insert = query.lstrip().upper().startswith("INSERT OR IGNORE INTO")
+        query = query.replace("?", "%s")
+        if ignored_insert:
+            query = re.sub(r"^\s*INSERT OR IGNORE INTO", "INSERT INTO", query, count=1, flags=re.IGNORECASE)
+            query = query.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+        else:
+            match = re.match(r"\s*INSERT\s+INTO\s+([a-z_][a-z0-9_]*)", query, re.IGNORECASE)
+            if match and match.group(1).lower() in self.ID_TABLES:
+                query = query.rstrip().rstrip(";") + " RETURNING id"
+
+        try:
+            self._cursor.execute(query, parameters)
+            self._rowcount = self._cursor.rowcount
+            if query.upper().rstrip().endswith("RETURNING ID"):
+                row = self._cursor.fetchone()
+                self._lastrowid = row["id"] if row is not None else None
+                self.close()
+            elif self._cursor.description is None:
+                self.close()
+        except Exception:
+            self.close()
+            raise
+        return self
+
+    def fetchone(self):
+        try:
+            row = self._cursor.fetchone()
+            return MySQLRow(row) if row is not None else None
+        finally:
+            self.close()
+
+    def fetchall(self):
+        try:
+            return [MySQLRow(row) for row in self._cursor.fetchall()]
+        finally:
+            self.close()
+
+    def close(self):
+        if not self._closed:
+            self._cursor.close()
+            self._closed = True
+
+class PostgreSQLConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, query, parameters=()):
+        return PostgreSQLCursor(self._connection.cursor()).execute(query, parameters)
+
+    def commit(self):
+        self._connection.commit()
+
+    def rollback(self):
+        self._connection.rollback()
+
+    def close(self):
+        self._connection.close()
+
 PERMISSIONS = {"birds_view", "birds_edit", "clients_manage", "requests_manage", "sales_manage", "reports_view"}
 EMAIL_PATTERN = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}\Z")
 PASSWORD_PATTERN = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]{10,20}\Z")
@@ -359,8 +496,24 @@ def connect_database():
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
         return connection
-    if DB_ENGINE != "mysql":
-        raise RuntimeError("AVIARIO_DB_ENGINE debe ser 'sqlite' o 'mysql'.")
+    if DB_ENGINE == "postgres":
+        database_url = os.environ.get("AVIARIO_DATABASE_URL", "").strip()
+        if not database_url:
+            raise RuntimeError("Falta la variable AVIARIO_DATABASE_URL para PostgreSQL.")
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError as error:
+            raise RuntimeError("Falta psycopg. Instala las dependencias de requirements.txt.") from error
+        connection = psycopg.connect(
+            database_url,
+            row_factory=dict_row,
+            connect_timeout=10,
+            prepare_threshold=None,
+        )
+        return PostgreSQLConnection(connection)
+    if DB_ENGINE not in {"mysql", "postgres"}:
+        raise RuntimeError("AVIARIO_DB_ENGINE debe ser 'sqlite', 'mysql' o 'postgres'.")
 
     required = ("AVIARIO_MYSQL_HOST", "AVIARIO_MYSQL_DATABASE", "AVIARIO_MYSQL_USER", "AVIARIO_MYSQL_PASSWORD")
     missing = [key for key in required if not os.environ.get(key)]
@@ -390,8 +543,10 @@ def begin_admin_role_change(conn):
     if DB_ENGINE == "sqlite":
         conn.execute("BEGIN IMMEDIATE")
         lock = conn.execute("SELECT lock_id FROM admin_role_lock WHERE lock_id=1").fetchone()
-    else:
+    elif DB_ENGINE == "mysql":
         conn.execute("START TRANSACTION")
+        lock = conn.execute("SELECT lock_id FROM admin_role_lock WHERE lock_id=1 FOR UPDATE").fetchone()
+    else:
         lock = conn.execute("SELECT lock_id FROM admin_role_lock WHERE lock_id=1 FOR UPDATE").fetchone()
     if not lock:
         raise RuntimeError("No se pudo bloquear el límite de administradores.")
@@ -408,6 +563,13 @@ def mysql_schema_statements():
         if statement and not statement.upper().startswith(("CREATE DATABASE", "USE ")):
             statements.append(statement)
     return statements
+
+def postgres_schema_statements():
+    return [
+        statement.strip()
+        for statement in POSTGRES_SCHEMA_PATH.read_text(encoding="utf-8").split(";")
+        if statement.strip()
+    ]
 
 def valid_email(value):
     email = (value or "").strip()
@@ -439,7 +601,47 @@ def smtp_settings():
     host = os.environ.get("AVIARIO_SMTP_HOST", "smtp.gmail.com").strip()
     return host, port, username, password, os.environ.get("AVIARIO_SMTP_FROM", username).strip()
 
+def send_brevo_email(to_address, subject, body):
+    api_key = os.environ.get("AVIARIO_BREVO_API_KEY", "").strip()
+    sender = os.environ.get("AVIARIO_EMAIL_FROM", "").strip()
+    if not api_key or not sender:
+        raise RuntimeError("Configura la clave de Brevo y un remitente verificado para enviar correos.")
+    html_body = "<br>\n".join(
+        html.escape(line) for line in body.splitlines()
+    )
+    payload = json.dumps({
+        "sender": {"name": "Aviario Mr. Black", "email": sender},
+        "to": [{"email": to_address}],
+        "subject": subject,
+        "textContent": body,
+        "htmlContent": f"<p>{html_body}</p>",
+    }).encode("utf-8")
+    email_request = urlrequest.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=payload,
+        headers={
+            "api-key": api_key,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urlrequest.urlopen(email_request, timeout=20):
+            return
+    except urlerror.HTTPError as error:
+        app.logger.warning("Brevo respondió HTTP %s al enviar correo.", error.code)
+        raise RuntimeError("El proveedor de correo no aceptó el mensaje. Revisa el remitente y la configuración.") from error
+    except (urlerror.URLError, TimeoutError) as error:
+        app.logger.warning("Falló la conexión con Brevo (%s).", type(error).__name__)
+        raise RuntimeError("No se pudo conectar al proveedor de correo. Intenta de nuevo más tarde.") from error
+
 def send_email(to_address, subject, body):
+    provider = os.environ.get("AVIARIO_EMAIL_PROVIDER", "smtp").strip().lower()
+    if provider == "brevo":
+        return send_brevo_email(to_address, subject, body)
+    if provider != "smtp":
+        raise RuntimeError("AVIARIO_EMAIL_PROVIDER debe ser 'smtp' o 'brevo'.")
     host, port, username, password, sender = smtp_settings()
     message = EmailMessage()
     message["Subject"] = subject
@@ -512,7 +714,13 @@ def close_db(_error=None):
 def init_db():
     conn = connect_database()
     try:
-        if DB_ENGINE == "mysql":
+        if DB_ENGINE == "postgres":
+            for statement in postgres_schema_statements():
+                conn.execute(statement)
+            conn.execute(
+                "INSERT INTO admin_role_lock(lock_id) VALUES(1) ON CONFLICT(lock_id) DO NOTHING"
+            )
+        elif DB_ENGINE == "mysql":
             for statement in mysql_schema_statements():
                 conn.execute(statement)
             user_columns = conn.execute("SHOW COLUMNS FROM users LIKE 'email_verified'").fetchone()
@@ -536,7 +744,12 @@ def init_db():
 @app.cli.command("init-db")
 def init_db_command():
     init_db()
-    print("Esquema MySQL listo." if DB_ENGINE == "mysql" else f"Base lista: {DB_PATH}")
+    if DB_ENGINE == "mysql":
+        print("Esquema MySQL listo.")
+    elif DB_ENGINE == "postgres":
+        print("Esquema PostgreSQL listo.")
+    else:
+        print(f"Base lista: {DB_PATH}")
 
 @app.cli.command("create-superadmin")
 def create_superadmin():
@@ -696,7 +909,7 @@ def register():
                     conn.commit()
                     try:
                         send_verification_email(email, code)
-                    except (OSError, smtplib.SMTPException) as error:
+                    except (OSError, smtplib.SMTPException, RuntimeError) as error:
                         app.logger.warning("No se pudo enviar el correo de verificación: %s", type(error).__name__)
                         conn.execute(
                             "UPDATE email_verifications SET last_sent_at=? WHERE user_id=?",
@@ -1249,6 +1462,18 @@ def birds():
 def uploaded_image(filename):
     if Path(filename).name != filename:
         abort(404)
+    storage = supabase_storage_config()
+    if storage:
+        if not re.fullmatch(r"[a-f0-9]{32}\.(?:jpg|jpeg|png|webp)", filename):
+            abort(404)
+        data = _supabase_storage_request(storage, "GET", filename)
+        content_type = {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".webp": "image/webp",
+        }[Path(filename).suffix.lower()]
+        return Response(data, mimetype=content_type, headers={"Cache-Control": "public, max-age=3600"})
     return send_from_directory(UPLOAD_FOLDER, filename)
 
 @app.post("/aves/<int:bird_id>/editar")

@@ -52,6 +52,17 @@ AVIARIO_MYSQL_PASSWORD=tu-clave-local
 
 Guarda `.env` sin compartirlo ni subirlo al repositorio; está excluido por `.gitignore`. Ejecuta `INICIAR.bat` para iniciar la aplicación con esa configuración. XAMPP solo es accesible en tu computador: un sitio alojado en Alwaysdata no puede conectarse al `127.0.0.1` de tu computador.
 
+## Publicar gratis con Render y Supabase
+
+El proyecto incluye `render.yaml` para desplegar el sitio Flask en Render. PostgreSQL y las fotos se guardan en Supabase para no depender del disco temporal de Render. El correo usa la API HTTPS de Brevo; no requiere abrir puertos SMTP.
+
+1. Crea un proyecto gratuito de Supabase y guarda la URI de PostgreSQL del **Session pooler**. Crea un bucket privado llamado `aviario-images` en Storage y conserva su clave de servidor (`service_role`) solo en Render.
+2. Crea una cuenta gratuita de Brevo, verifica un remitente y genera una clave API.
+3. En Render, crea un **Blueprint** desde `Taliana123/Aviario-Mr.Black`, rama `main`, usando `render.yaml`. Configura allí `AVIARIO_DATABASE_URL`, `AVIARIO_SUPABASE_URL`, `AVIARIO_SUPABASE_STORAGE_KEY`, `AVIARIO_BREVO_API_KEY` y `AVIARIO_EMAIL_FROM`. No subas esos valores a GitHub.
+4. El primer arranque crea las tablas vacías. Para crear el primer Superadministrador en Windows, ejecuta `scripts\create-superadmin-render.ps1`; escribe la URI del pooler cuando se solicite (no se mostrará) y luego completa los datos solicitados.
+
+El enlace esperado es `https://aviario-mr-black.onrender.com/` si ese nombre está disponible. En el plan gratuito, Render puede pausar el sitio tras 15 minutos sin visitas y el siguiente acceso puede tardar cerca de un minuto. Supabase Free incluye hasta 500 MB de base de datos y 1 GB de archivos, y puede pausar proyectos inactivos durante una semana. Consulta los límites vigentes de [Render Free](https://render.com/docs/free) y [Supabase Free](https://supabase.com/pricing).
+
 ## Publicar en Alwaysdata
 
 Sube únicamente esta carpeta a `~/aviario-mr-black`. En Alwaysdata crea un sitio nuevo de tipo **Python WSGI**, con `wsgi.py` como aplicación y `~/aviario-mr-black` como directorio de trabajo; selecciona Python 3.11 o superior y el entorno virtual `~/aviario-mr-black/.venv`. Instala dependencias con `python -m pip install -r ~/aviario-mr-black/requirements.txt` dentro de ese entorno.

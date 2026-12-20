@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: aviario-mr-black
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 wsgi:application
+    healthCheckPath: /login
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.4
+      - key: AVIARIO_DB_ENGINE
+        value: postgres
+      - key: AVIARIO_DATABASE_URL
+        sync: false
+      - key: AVIARIO_SUPABASE_URL
+        sync: false
+      - key: AVIARIO_SUPABASE_STORAGE_KEY
+        sync: false
+      - key: AVIARIO_SUPABASE_BUCKET
+        value: aviario-images
+      - key: AVIARIO_EMAIL_PROVIDER
+        value: brevo
+      - key: AVIARIO_BREVO_API_KEY
+        sync: false
+      - key: AVIARIO_EMAIL_FROM
+        sync: false
+      - key: AVIARIO_HTTPS
+        value: "1"
+      - key: AVIARIO_SECRET
+        generateValue: true

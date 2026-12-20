@@ -1,4 +1,4 @@
-"""WSGI entry point for Alwaysdata."""
+"""WSGI entry point for hosted deployments."""
 import os
 
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
