@@ -52,16 +52,53 @@ AVIARIO_MYSQL_PASSWORD=tu-clave-local
 
 Guarda `.env` sin compartirlo ni subirlo al repositorio; está excluido por `.gitignore`. Ejecuta `INICIAR.bat` para iniciar la aplicación con esa configuración. XAMPP solo es accesible en tu computador: un sitio alojado en Alwaysdata no puede conectarse al `127.0.0.1` de tu computador.
 
-## Publicar gratis con Render y Supabase
+## Publicar gratis en PythonAnywhere
 
-El proyecto incluye `render.yaml` para desplegar el sitio Flask en Render. PostgreSQL y las fotos se guardan en Supabase para no depender del disco temporal de Render. El correo usa la API HTTPS de Brevo; no requiere abrir puertos SMTP.
+Para empezar sin crear servicios de base de datos o almacenamiento aparte, usa una cuenta gratuita [Beginner de PythonAnywhere](https://www.pythonanywhere.com/registration/register/beginner/). El código, la base SQLite vacía y las fotos se guardan en el espacio persistente de la cuenta. La dirección gratuita tiene el formato `https://TU-USUARIO.pythonanywhere.com/`.
 
-1. Crea un proyecto gratuito de Supabase y guarda la URI de PostgreSQL del **Session pooler**. Crea un bucket privado llamado `aviario-images` en Storage y conserva su clave de servidor (`service_role`) solo en Render.
-2. Crea una cuenta gratuita de Brevo, verifica un remitente y genera una clave API.
-3. En Render, crea un **Blueprint** desde `Taliana123/Aviario-Mr.Black`, rama `main`, usando `render.yaml`. Configura allí `AVIARIO_DATABASE_URL`, `AVIARIO_SUPABASE_URL`, `AVIARIO_SUPABASE_STORAGE_KEY`, `AVIARIO_BREVO_API_KEY` y `AVIARIO_EMAIL_FROM`. No subas esos valores a GitHub.
-4. El primer arranque crea las tablas vacías. Para crear el primer Superadministrador en Windows, ejecuta `scripts\create-superadmin-render.ps1`; escribe la URI del pooler cuando se solicite (no se mostrará) y luego completa los datos solicitados.
+1. Crea la cuenta gratuita y confirma el correo. El nombre de usuario elegido forma parte del enlace.
+2. En **Consoles**, abre una consola **Bash** y ejecuta:
 
-El enlace esperado es `https://aviario-mr-black.onrender.com/` si ese nombre está disponible. En el plan gratuito, Render puede pausar el sitio tras 15 minutos sin visitas y el siguiente acceso puede tardar cerca de un minuto. Supabase Free incluye hasta 500 MB de base de datos y 1 GB de archivos, y puede pausar proyectos inactivos durante una semana. Consulta los límites vigentes de [Render Free](https://render.com/docs/free) y [Supabase Free](https://supabase.com/pricing).
+   ```bash
+   git clone https://github.com/Taliana123/Aviario-Mr.Black.git ~/aviario-mr-black
+   cd ~/aviario-mr-black
+   mkvirtualenv aviario --python=python3.13
+   pip install -r requirements-pythonanywhere.txt
+   ```
+
+3. En **Web**, pulsa **Add a new web app**, elige el subdominio gratuito, selecciona **Manual configuration** y usa la misma versión de Python del entorno virtual. En **Virtualenv**, escribe `/home/TU-USUARIO/.virtualenvs/aviario`.
+4. Abre el archivo WSGI desde esa página y reemplaza su contenido por:
+
+   ```python
+   import os
+   import sys
+
+   project = "/home/TU-USUARIO/aviario-mr-black"
+   if project not in sys.path:
+       sys.path.insert(0, project)
+   os.environ.setdefault("AVIARIO_HTTPS", "1")
+
+   from wsgi import application
+   ```
+
+   Reemplaza `TU-USUARIO` por tu usuario real de PythonAnywhere. Guarda el archivo.
+5. En **Web**, pulsa **Reload**. Al iniciar, `wsgi.py` crea el esquema SQLite vacío y la clave privada. Para crear la cuenta administrativa, vuelve a **Consoles → Bash** y ejecuta:
+
+   ```bash
+   cd ~/aviario-mr-black
+   workon aviario
+   python -m flask --app app create-superadmin
+   ```
+
+   El comando solicita los datos y la contraseña de forma interactiva. No uses una clave compartida.
+
+**Límites del plan gratuito:** es para proyectos pequeños y tiene recursos y conexiones salientes restringidos. El SMTP de Gmail y el servicio de correo de Brevo no están garantizados en el plan gratuito; sin correo saliente no funcionarán la verificación de cuentas públicas ni la recuperación por correo. La cuenta administrativa creada en consola sí puede iniciar sesión. Para habilitar correo se necesita un proveedor HTTPS permitido por PythonAnywhere o un plan/proveedor con salida de red.
+
+PythonAnywhere documenta el despliegue Flask en [su guía oficial](https://help.pythonanywhere.com/pages/Flask/) y publica los límites del plan en [precios y cuentas](https://www.pythonanywhere.com/pricing/).
+
+### Alternativa: Render
+
+`render.yaml` mantiene una configuración alternativa de Render con PostgreSQL y almacenamiento de imágenes externos. No es la opción más sencilla: requiere configurar Supabase y un proveedor de correo por separado. El plan gratuito de Render también pierde los archivos locales al reiniciar y puede pausar el servicio; no uses SQLite local en Render para guardar datos.
 
 ## Publicar en Alwaysdata
 
